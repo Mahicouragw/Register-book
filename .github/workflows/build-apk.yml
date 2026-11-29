@@ -163,7 +163,23 @@ jobs:
           KEYSTORE_FILE: ${{ env.KEYSTORE_FILE }}
           KEYSTORE_ALIAS: ${{ env.KEYSTORE_ALIAS }}
           STORE_PASS: ${{ env.STORE_PASS }}
-        run: ./gradlew assembleRelease --no-daemon
+        run: |
+          set +e
+          ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/registerbook-gradle.log"
+          result=${PIPESTATUS[0]}
+          if [ "$result" -ne 0 ]; then
+            echo "## Android build failure details" >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 100 "$RUNNER_TEMP/registerbook-gradle.log" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            # Emit the actual Gradle diagnostics as check annotations too, so
+            # the cause remains visible even if hosted-runner logs are delayed.
+            grep -E '(^e: |error:|What went wrong:|Execution failed|cannot find symbol|symbol:|location:|^> Task .* FAILED)' "$RUNNER_TEMP/registerbook-gradle.log" | tail -n 30 | while IFS= read -r line; do
+              safe=$(printf '%s' "$line" | tr '\\r\\n' '  ' | cut -c1-400)
+              echo "::error title=Gradle build diagnostic::$safe"
+            done
+          fi
+          exit "$result"
 
       - name: Name the APK
         run: |
