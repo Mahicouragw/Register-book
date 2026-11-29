@@ -3,6 +3,8 @@ package com.registerbook.community;
 import android.content.Context;
 import android.util.Log;
 
+import com.getcapacitor.JSObject;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -74,8 +76,8 @@ final class BundleManager {
             return version > 0;
         }
 
-        JSONObject toJson() throws Exception {
-            JSONObject out = new JSONObject();
+        JSObject toJson() throws Exception {
+            JSObject out = new JSObject();
             out.put("active", isActive());
             out.put("version", version);
             out.put("hash", hash);
