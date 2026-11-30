@@ -15,8 +15,18 @@
 
   const S = window.RBStore;
 
+  // Free public STUN servers only. They help two phones find each other
+  // directly; they never relay audio and cost nothing. Several are listed so
+  // that one unreachable server does not stop the call.
   const DEFAULT_ICE = [
-    { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }
+    { urls: [
+      "stun:stun.l.google.com:19302",
+      "stun:stun1.l.google.com:19302",
+      "stun:stun2.l.google.com:19302",
+      "stun:stun3.l.google.com:19302",
+      "stun:stun4.l.google.com:19302",
+      "stun:stun.cloudflare.com:3478"
+    ] }
   ];
 
   const state = {
@@ -35,9 +45,16 @@
     realtime: null,
     startedAt: 0,
     ringTimer: null,
-    failureTimer: null,
-    turn: null             // { configured, iceServers } from rb-turn-credentials
+    turn: null,            // { configured, iceServers } from rb-turn-credentials
+    isCaller: false
   };
+
+  // ------------------------------------------------------------ reconnection
+  // Phones move between Wi-Fi and mobile data, and mobile data drops for a few
+  // seconds. An ICE restart asks the same two phones to find a fresh path while
+  // the call stays open. Free, and it needs no relay.
+  const RETRY = { max: 5, disconnectedDelay: 3000, stepMs: 4000, networkDelay: 1200 };
+  const restart = { attempts: 0, timer: null, working: false, gaveUp: false };
 
   const H = {};               // handlers set by app.js
 
@@ -58,6 +75,73 @@
     }
     return state.turn;
   }
+
+  function clearRestartTimer() {
+    if (restart.timer) { clearTimeout(restart.timer); restart.timer = null; }
+  }
+  function resetRestart() {
+    clearRestartTimer();
+    restart.attempts = 0;
+    restart.working = false;
+    restart.gaveUp = false;
+  }
+  function scheduleRestart(delay) {
+    if (restart.gaveUp) return;
+    clearRestartTimer();
+    restart.timer = setTimeout(() => { restart.timer = null; attemptRestart(); }, delay);
+  }
+
+  // Sends a fresh offer with new ICE credentials. Either side may do this; if
+  // both try at once, handleSignal() rolls the loser back.
+  async function attemptRestart() {
+    const pc = state.pc;
+    if (!pc || !state.callId || restart.working || restart.gaveUp) return;
+    if (state.phase === "ended" || state.phase === "incoming" || state.phase === "idle") return;
+
+    const ice = pc.iceConnectionState;
+    if (ice === "connected" || ice === "completed") return;   // recovered by itself
+    if (pc.signalingState !== "stable") { scheduleRestart(RETRY.stepMs); return; }
+    if (restart.attempts >= RETRY.max) return giveUpRestart();
+
+    restart.working = true;
+    restart.attempts++;
+    try {
+      setPhase("reconnecting");
+      pc.restartIce();
+      const offer = await pc.createOffer({ iceRestart: true });
+      await pc.setLocalDescription(offer);
+      const body = pc.localDescription.toJSON ? pc.localDescription.toJSON() : pc.localDescription;
+      await S.sendCallSignal(state.callId, "offer", body);
+      scheduleRestart(RETRY.stepMs);
+    } catch (e) {
+      scheduleRestart(RETRY.stepMs);
+    } finally {
+      restart.working = false;
+    }
+  }
+
+  function giveUpRestart() {
+    restart.gaveUp = true;
+    clearRestartTimer();
+    emit("error", "Could not reconnect. This network is blocking direct phone-to-phone calls — a TURN relay would be needed, and none is configured. Try Wi-Fi, or switch one phone to mobile data and call again.");
+    setPhase("ended");
+  }
+
+  // A new network interface breaks the old path, so retry as soon as we notice.
+  function onNetworkChange() {
+    if (!state.pc || !state.callId) return;
+    const s = state.pc.iceConnectionState;
+    if (s !== "disconnected" && s !== "failed") return;
+    restart.attempts = 0;
+    restart.gaveUp = false;
+    scheduleRestart(RETRY.networkDelay);
+  }
+  window.addEventListener("online", onNetworkChange);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) onNetworkChange(); });
+  try {
+    const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    if (conn && conn.addEventListener) conn.addEventListener("change", onNetworkChange);
+  } catch (e) { /* not supported — ICE state changes still cover it */ }
 
   function iceServers() {
     if (state.turn && state.turn.iceServers) return state.turn.iceServers;
@@ -117,23 +201,20 @@
     pc.oniceconnectionstatechange = () => {
       const s = pc.iceConnectionState;
       if (s === "connected" || s === "completed") {
-        clearTimeout(state.failureTimer);
-        setPhase("connected");
-      } else if (s === "failed") {
-        clearTimeout(state.failureTimer);
-        emit("error", "Your network needs a relay — TURN is not configured yet. Call over mobile data or ask the owner to add a TURN server.");
-        setPhase("ended");
+        resetRestart();
+        if (state.phase !== "connected") setPhase("connected");
       } else if (s === "disconnected") {
-        state.failureTimer = setTimeout(() => {
-          if (pc.iceConnectionState === "disconnected") {
-            emit("error", "The connection dropped. Tap Call again — if it keeps failing, your network needs a TURN relay.");
-          }
-        }, 6000);
+        // Often a short mobile-data blip. Wait a moment, then repair it.
+        scheduleRestart(RETRY.disconnectedDelay);
+      } else if (s === "failed") {
+        scheduleRestart(0);
       }
     };
 
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed") emit("error", "The connection failed. Your network blocks direct peer-to-peer; a TURN relay is needed.");
+      if (pc.connectionState === "failed") {
+        if (!restart.timer && !restart.working) scheduleRestart(0);
+      }
     };
 
     return pc;
@@ -169,16 +250,28 @@
     const pc = state.pc;
     if (!pc) return;
     if (s.kind === "offer") {
+      // Both phones may try to repair the call at the same moment. Only one
+      // side may yield, otherwise the two offers cross and neither path works:
+      // the caller keeps its offer, the answerer rolls back and takes theirs.
+      if (pc.signalingState === "have-local-offer") {
+        if (state.isCaller) return;
+        try { await pc.setLocalDescription({ type: "rollback" }); } catch (e) { return; }
+      }
+      const wasConnected = state.phase === "connected" || state.phase === "reconnecting";
+      restart.attempts = 0;
+      restart.gaveUp = false;
+      clearRestartTimer();
+      pending = [];                      // old candidates belong to the old path
       await pc.setRemoteDescription(new RTCSessionDescription(s.payload));
       await drainIce();
       await pc.setLocalDescription(await pc.createAnswer());
       await S.sendCallSignal(state.callId, "answer", pc.localDescription.toJSON ? pc.localDescription.toJSON() : pc.localDescription);
-      setPhase("connecting");
+      setPhase(wasConnected ? "reconnecting" : "connecting");
     } else if (s.kind === "answer") {
       if (pc.signalingState !== "have-local-offer") return;
       await pc.setRemoteDescription(new RTCSessionDescription(s.payload));
       await drainIce();
-      setPhase("connecting");
+      if (state.phase !== "connected") setPhase(state.phase === "reconnecting" ? "reconnecting" : "connecting");
     } else if (s.kind === "ice") {
       try { await pc.addIceCandidate(new RTCIceCandidate(s.payload)); }
       catch (e) { pending.push(s.payload); }
@@ -240,6 +333,7 @@
       return { id: state.callId, demo: true };
     }
 
+    state.isCaller = true;
     state.localStream = await getLocalStream(state.kind);
     emit("localstream", state.localStream);
 
@@ -282,6 +376,7 @@
       return;
     }
 
+    state.isCaller = false;
     state.localStream = await getLocalStream(state.kind);
     emit("localstream", state.localStream);
     state.pc = await makePeer();
@@ -321,7 +416,7 @@
   }
   function cleanup() {
     clearTimeout(state.ringTimer);
-    clearTimeout(state.failureTimer);
+    resetRestart();
     stopPolling();
     stopRealtime();
     if (state.pc) { try { state.pc.close(); } catch (e) {} }
@@ -329,6 +424,7 @@
     cleanupMedia();
     state.callId = null;
     state.peerId = null;
+    state.isCaller = false;
     state.seenSignals = {};
     pending = [];
   }
@@ -339,7 +435,6 @@
     if (state.localStream) state.localStream.getAudioTracks().forEach(t => { t.enabled = !state.muted; });
     emit("muted", state.muted);
     return state.muted;
-    state.turn = null;
   }
   function toggleCamera() {
     state.cameraOff = !state.cameraOff;
