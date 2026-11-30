@@ -93,12 +93,37 @@ final class AssetRouter implements RouteProcessor {
     /**
      * The hook Capacitor calls for every asset request.
      *
-     * Returning {@code null} means "not mine": Capacitor then serves the file
-     * from the APK exactly as it always did. That is the safe answer, so every
-     * uncertain case returns null.
+     * THIS METHOD MUST NEVER RETURN NULL.
+     *
+     * Capacitor's WebViewLocalServer consumes our answer with
+     * {@code processedRoute.getPath()} and does not check it for null, in both
+     * of the places it calls a RouteProcessor:
+     *
+     *   - the start page (WebViewLocalServer.handleLocalRequest, "/" branch)
+     *   - every other asset (WebViewLocalServer hostAssets path handler)
+     *
+     * So "this file is not mine, serve it from the APK" cannot be expressed as
+     * null — it used to be, and that NullPointerException on the WebView's
+     * background thread killed the app the instant it opened. That was the
+     * 1.16 launch crash: 1.16 is the first build that installs a
+     * RouteProcessor at all, so it is the first build that could hit it.
+     *
+     * The "use the APK's copy" answer is therefore spelled out as a route:
+     * the requested path with {@code isAsset = true}, which is byte for byte
+     * what Capacitor serves when no RouteProcessor is installed.
      */
     @Override
     public ProcessedRoute process(String base, String path) {
+        ProcessedRoute fromBundle = routeToBundle(path);
+        if (fromBundle != null) return fromBundle;
+        return routeToApkAsset(base, path);
+    }
+
+    /**
+     * A route to the file inside the downloaded bundle, or null when this
+     * request should be served from the APK instead.
+     */
+    private ProcessedRoute routeToBundle(String path) {
         if (!active) return null;
 
         File dir = basePath == null ? null : new File(basePath);
@@ -124,6 +149,29 @@ final class AssetRouter implements RouteProcessor {
             Log.w(TAG, "Could not resolve " + path + " from the bundle", e);
             return null;
         }
+    }
+
+    /**
+     * The APK's own copy of a file: the answer that keeps the app starting when
+     * there is no bundle, or the bundle is missing this particular file.
+     *
+     * Capacitor asks in two different shapes and each is answered in kind:
+     *   - base = the asset base ("public") and path = "/index.html" for the
+     *     start page; the path must already be complete (openAsset is called
+     *     with it directly).
+     *   - base = "" and path = "/app.js" for every other asset; Capacitor
+     *     prepends the asset base itself, so the path must stay untouched and
+     *     ignoreAssetPath must stay false.
+     */
+    private ProcessedRoute routeToApkAsset(String base, String path) {
+        String prefix = base == null ? "" : base;
+        String requested = path == null ? "" : path;
+
+        ProcessedRoute route = new ProcessedRoute();
+        route.setPath(prefix + requested);
+        route.setAsset(true);
+        route.setIgnoreAssetPath(false);
+        return route;
     }
 
     // ------------------------------------------------------------ boot guard
