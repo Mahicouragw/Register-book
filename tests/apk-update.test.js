@@ -216,6 +216,8 @@ test("the plugin uses one fixed private APK path and rejects truncated downloads
   assert.match(store, /new File\(apkDir\(cacheDir\), APK_NAME\)/);
   assert.doesNotMatch(java, /sanitizeFileName|call\.getString\("fileName"\)/);
   assert.match(java, /received != total/);
+  assert.match(java, /getPackageArchiveInfo/);
+  assert.match(java, /not a valid APK/);
   assert.match(java, /\.part/);
   assert.match(java, /UpdateStore\.apkFile/);
 });
@@ -295,6 +297,8 @@ test("CI writes version.json from the real APK and commits it", () => {
   assert.ok(wf.includes("RegisterBook.apk"));
   // committing version.json must not re-trigger the build
   assert.ok(wf.includes("[skip ci]"), "the version.json commit skips CI");
+  assert.ok(wf.includes("apksigner\" verify --verbose --print-certs"), "the signed package is verified before publishing");
+  assert.ok(wf.includes("force_update_through"), "forced upgrades are bounded to a selected release");
 });
 
 test("the CI versionCode stays ahead of the installed APK", () => {

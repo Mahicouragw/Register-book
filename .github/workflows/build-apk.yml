@@ -187,6 +187,16 @@ jobs:
           ls -lh RegisterBook.apk
           echo "APK_SIZE=$(du -h RegisterBook.apk | cut -f1)" >> "$GITHUB_ENV"
 
+      # Fail the release if Gradle produced an unsigned or malformed package.
+      - name: Verify APK package and signature
+        run: |
+          set -euo pipefail
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
+          test "$(head -c 2 "$APK")" = "PK"
+          echo "Verified signed APK: $(du -h "$APK" | cut -f1)"
+
       # Read the version straight out of the APK instead of trusting the
       # workflow number. This is the same pair Android compares, so the
       # in-app updater can never be told about a version that does not exist.
@@ -220,6 +230,11 @@ jobs:
             const fs = require("fs");
             const version_name = process.env.VERSION_NAME;
             const version_code = Number(process.env.VERSION_CODE);
+            // Carry a one-release forced-update window forward from the source
+            // manifest. A bound prevents all later releases from staying forced.
+            let previous = {};
+            try { previous = JSON.parse(fs.readFileSync("version.json", "utf8")); } catch (_) {}
+            const forceThrough = Number(previous.force_update_through) || 0;
             const manifest = {
               version_name,
               version_code,
@@ -229,7 +244,8 @@ jobs:
               bundle_url: "https://github.com/Mahicouragw/Register-book/releases/download/apk-latest/bundle.zip",
               bundle_version: Number(process.env.BUNDLE_VERSION),
               bundle_sha256: process.env.BUNDLE_SHA256,
-              force_update: false
+              force_update: forceThrough > 0 && version_code <= forceThrough,
+              force_update_through: forceThrough || undefined
             };
             fs.writeFileSync("version.json", JSON.stringify(manifest, null, 2) + "\n");
             console.log(fs.readFileSync("version.json", "utf8"));
