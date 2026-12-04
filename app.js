@@ -469,6 +469,7 @@
         <div class="small muted">${esc(reg.type)}${extra} • ${pages} page${pages === 1 ? "" : "s"} • ${entries.length} line${entries.length === 1 ? "" : "s"}${total !== null ? ` • ₹${total}` : ""}</div>
       </div>
       ${mine ? `<span class="badge badge-green">Owner</span>` : `<span class="badge ${S.canEdit(reg) ? "badge-green" : "badge-gray"}">${S.canEdit(reg) ? "Can write" : "Read only"}</span>`}
+      <button type="button" class="btn btn-sm btn-primary register-open-btn" onclick="event.stopPropagation();openRegister('${reg.id}')" aria-label="Open ${esc(reg.name)}">Open</button>
     </div>`;
   }
 

@@ -118,6 +118,12 @@ test("Library labels owned, read-only and writable shared registers", async () =
   assert.match(shared, /Ward Checklist/);
   assert.match(shared, /Read only/, "a read-only shared book is labeled correctly");
   assert.match(doc.getElementById("view-shared").textContent, /Access varies by register/);
+  const openButton = doc.querySelector("#view-shared .register-open-btn");
+  assert.ok(openButton, "shared register has a visible Open button");
+  openButton.click();
+  assert.equal(w.__RB.state.view, "registerDetail", "Open navigates into the shared register");
+  assert.match(doc.getElementById("view-registerDetail").textContent, /Read only/);
+  assert.equal(doc.querySelector("#view-registerDetail #newLineText"), null, "read-only access does not show a writing field");
 
   dom.window.close();
 });
