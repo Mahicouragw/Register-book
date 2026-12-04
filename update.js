@@ -80,6 +80,14 @@
     }
 
     const apkUrl = String(json.apk_url == null ? "" : json.apk_url).trim();
+    const apkSha256 = String(json.apk_sha256 == null ? "" : json.apk_sha256).trim().toLowerCase();
+    if (apkSha256 && !/^[a-f0-9]{64}$/.test(apkSha256)) {
+      return { ok: false, reason: "apk_sha256 must be a 64-character SHA-256 digest." };
+    }
+    const apkSizeBytes = json.apk_size_bytes == null || json.apk_size_bytes === "" ? null : usableCode(json.apk_size_bytes);
+    if (json.apk_size_bytes != null && apkSizeBytes == null) {
+      return { ok: false, reason: "apk_size_bytes must be a positive whole number." };
+    }
     // A manifest may publish a bundle-only release. In that case apk_url is
     // intentionally absent; APK fields remain validated whenever supplied.
     if (apkUrl) {
@@ -101,6 +109,8 @@
         title: String(json.title == null || json.title === "" ? "Update to the latest version" : json.title),
         changelog: String(json.changelog == null ? "" : json.changelog),
         apkUrl,
+        apkSha256,
+        apkSizeBytes,
         forceUpdate: json.force_update === true,
         // Part 2: the optional content bundle. Absent or malformed means
         // "this manifest has no content update", never an error — an APK-only
@@ -801,6 +811,10 @@
         return;
       }
 
+      // Make sure the native event subscription has actually completed before
+      // starting the transfer; fast connections otherwise lose early progress.
+      await wireProgressListener(p);
+
       // ---- 2. download ----------------------------------------------------
       state.status = "downloading";
       state.progress = { received: 0, total: -1, percent: -1 };
@@ -811,7 +825,11 @@
         // No fileName: the native side always writes cache/updates/update.apk.
         // Letting JavaScript name the file is what used to allow a second copy
         // (update(1).apk) to accumulate.
-        res = await p.downloadApk({ url: state.update.apkUrl });
+        res = await p.downloadApk({
+          url: state.update.apkUrl,
+          expectedSha256: state.update.apkSha256 || "",
+          expectedBytes: state.update.apkSizeBytes || 0
+        });
       } catch (e) {
         state.status = "available";
         state.message = friendlyDownloadError((e && e.message) || e);
@@ -896,7 +914,7 @@
         // The user changed their mind, or the install failed. The native side
         // deleted the file already, so the cache is clean; say so plainly.
         state.status = "available";
-        state.message = "Update cancelled. The downloaded file was removed.";
+        state.message = "Android did not complete the install (it may have been cancelled or rejected). Your current app is unchanged and the download was removed. Check Android's exact installer message; if it says the package is incompatible, send us that wording.";
         renderPanel();
         return;
       }
@@ -916,19 +934,23 @@
 
   // ---------------------------------------------------------------- progress
 
+  let progressListenerPromise = null;
   function wireProgressListener(p) {
-    if (!p || typeof p.addListener !== "function") return;
-    try {
-      p.addListener("apkDownloadProgress", info => {
-        state.progress = {
-          received: Number(info && info.received) || 0,
-          total: info && info.total != null ? Number(info.total) : -1,
-          percent: info && info.percent != null ? Number(info.percent) : -1
-        };
-        emit();
-        renderPanel();
-      });
-    } catch (e) {}
+    if (!p || typeof p.addListener !== "function") return Promise.resolve(false);
+    if (progressListenerPromise) return progressListenerPromise;
+    // Capacitor's addListener registration is asynchronous on native builds.
+    // Await it before starting a transfer or a fast download can finish before
+    // the WebView is subscribed, leaving the UI stuck at zero progress.
+    progressListenerPromise = Promise.resolve(p.addListener("apkDownloadProgress", info => {
+      state.progress = {
+        received: Number(info && info.received) || 0,
+        total: info && info.total != null ? Number(info.total) : -1,
+        percent: info && info.percent != null ? Number(info.percent) : -1
+      };
+      emit();
+      renderPanel();
+    })).then(() => true).catch(() => false);
+    return progressListenerPromise;
   }
 
   // ------------------------------------------------------------- App resume
