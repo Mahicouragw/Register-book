@@ -96,6 +96,19 @@ test("bad manifests are rejected with a readable reason, never thrown", () => {
   }
 });
 
+test("APK integrity metadata is validated and exposed for native download checks", () => {
+  const sha = "ab".repeat(32);
+  const valid = L.parseManifest({
+    version_name: "1.0.2", version_code: 2,
+    apk_url: "https://example.com/app.apk", apk_sha256: sha, apk_size_bytes: 4700000
+  });
+  assert.equal(valid.ok, true, valid.reason);
+  assert.equal(valid.update.apkSha256, sha);
+  assert.equal(valid.update.apkSizeBytes, 4700000);
+  assert.equal(L.parseManifest({ version_name: "1.0.2", version_code: 2, apk_sha256: "not-a-hash" }).ok, false);
+  assert.equal(L.parseManifest({ version_name: "1.0.2", version_code: 2, apk_size_bytes: 0 }).ok, false);
+});
+
 test("optional manifest fields get safe defaults", () => {
   const res = L.parseManifest({
     version_name: "2.0.0",
@@ -117,6 +130,22 @@ test("force_update is only honoured as a real boolean", () => {
 });
 
 // --------------------------------------------------------------- messages
+
+test("the updater waits for Capacitor progress-listener registration before downloading", () => {
+  const js = read("update.js");
+  assert.match(js, /progressListenerPromise/);
+  assert.match(js, /await wireProgressListener\(p\)/);
+  assert.match(js, /expectedSha256: state\.update\.apkSha256/);
+  assert.match(js, /expectedBytes: state\.update\.apkSizeBytes/);
+});
+
+test("APK build publishes size and SHA-256 alongside the APK URL", () => {
+  const workflow = read(".github/workflows/build-apk.yml");
+  assert.match(workflow, /sha256sum RegisterBook\.apk/);
+  assert.match(workflow, /stat -c%s RegisterBook\.apk/);
+  assert.match(workflow, /apk_sha256: process\.env\.APK_SHA256/);
+  assert.match(workflow, /apk_size_bytes: Number\(process\.env\.APK_SIZE_BYTES\)/);
+});
 
 test("progress reads as a percentage, and as MB when the size is unknown", () => {
   assert.equal(L.progressLabel(0, 1000), "0%");
@@ -216,6 +245,12 @@ test("the plugin uses one fixed private APK path and rejects truncated downloads
   assert.match(store, /new File\(apkDir\(cacheDir\), APK_NAME\)/);
   assert.doesNotMatch(java, /sanitizeFileName|call\.getString\("fileName"\)/);
   assert.match(java, /received != total/);
+  assert.match(java, /expectedBytes > 0 && received != expectedBytes/);
+  assert.match(java, /MessageDigest.getInstance\("SHA-256"\)/);
+  assert.match(java, /expectedHash.equals\(actualHash\)/);
+  assert.match(java, /candidateCode <= installedCode/);
+  assert.match(java, /sameSigningCertificate/);
+  assert.match(java, /not signed with the installed app's signing key/);
   assert.match(java, /getPackageArchiveInfo/);
   assert.match(java, /not a valid APK/);
   assert.match(java, /\.part/);

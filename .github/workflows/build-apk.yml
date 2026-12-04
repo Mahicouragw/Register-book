@@ -146,10 +146,14 @@ jobs:
           exit "$result"
 
       - name: Name the APK
+        id: apkfile
         run: |
+          set -euo pipefail
           cp android/app/build/outputs/apk/release/app-release.apk RegisterBook.apk
           ls -lh RegisterBook.apk
           echo "APK_SIZE=$(du -h RegisterBook.apk | cut -f1)" >> "$GITHUB_ENV"
+          echo "sha256=$(sha256sum RegisterBook.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=$(stat -c%s RegisterBook.apk)" >> "$GITHUB_OUTPUT"
 
       # Fail the release if Gradle produced an unsigned or malformed package.
       - name: Verify APK package and signature
@@ -205,6 +209,8 @@ jobs:
               title: "Update to the latest version",
               changelog: "Bug fixes, faster performance, and new features.",
               apk_url: "https://github.com/Mahicouragw/Register-book/releases/download/apk-latest/RegisterBook.apk",
+              apk_sha256: process.env.APK_SHA256,
+              apk_size_bytes: Number(process.env.APK_SIZE_BYTES),
               bundle_url: "https://github.com/Mahicouragw/Register-book/releases/download/apk-latest/bundle.zip",
               bundle_version: Number(process.env.BUNDLE_VERSION),
               bundle_sha256: process.env.BUNDLE_SHA256,
@@ -217,6 +223,8 @@ jobs:
         env:
           VERSION_NAME: ${{ steps.apkver.outputs.version_name }}
           VERSION_CODE: ${{ steps.apkver.outputs.version_code }}
+          APK_SHA256: ${{ steps.apkfile.outputs.sha256 }}
+          APK_SIZE_BYTES: ${{ steps.apkfile.outputs.size_bytes }}
           BUNDLE_VERSION: ${{ github.run_number }}
           BUNDLE_SHA256: ${{ steps.bundle.outputs.bundle_sha256 }}
 

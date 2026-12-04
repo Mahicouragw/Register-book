@@ -26,6 +26,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.concurrent.ExecutorService;
@@ -183,6 +185,16 @@ public class ApkUpdaterPlugin extends Plugin {
             call.reject("The update link must start with https://");
             return;
         }
+        final String expectedSha256 = call.getString("expectedSha256", "");
+        if (expectedSha256 != null && !expectedSha256.isEmpty() && !expectedSha256.matches("(?i)[a-f0-9]{64}")) {
+            call.reject("The update checksum in version.json is invalid.");
+            return;
+        }
+        final long expectedBytes = call.getLong("expectedBytes", 0L);
+        if (expectedBytes < 0) {
+            call.reject("The update size in version.json is invalid.");
+            return;
+        }
         if (!downloading.compareAndSet(false, true)) {
             call.reject("An update is already downloading.");
             return;
@@ -216,7 +228,8 @@ public class ApkUpdaterPlugin extends Plugin {
                         call.reject("The update server answered HTTP " + status + " instead of sending the file.");
                         return;
                     }
-                    final long total = contentLength(conn);
+                    final long responseLength = contentLength(conn);
+                    final long total = responseLength > 0 ? responseLength : expectedBytes;
 
                     if (temp.exists() && !temp.delete()) {
                         call.reject("Could not clear an old partial download.");
@@ -227,16 +240,24 @@ public class ApkUpdaterPlugin extends Plugin {
                     out = new FileOutputStream(temp);
 
                     byte[] buffer = new byte[BUFFER_SIZE];
+                    MessageDigest digest = MessageDigest.getInstance("SHA-256");
                     long received = 0;
                     long lastEmit = 0;
+                    int lastPercent = -1;
                     int read;
                     while ((read = in.read(buffer)) != -1) {
                         out.write(buffer, 0, read);
+                        digest.update(buffer, 0, read);
                         received += read;
                         long now = System.currentTimeMillis();
-                        if (now - lastEmit >= 120) {
+                        int percent = total > 0 ? (int) Math.min(100, (received * 100) / total) : -1;
+                        // Emit on each crossed percentage point (as well as on a
+                        // heartbeat for unknown-length responses). Throttling by
+                        // time alone hid the entire bar on fast Wi-Fi downloads.
+                        if ((percent >= 0 && percent != lastPercent) || now - lastEmit >= 200) {
                             emitProgress(received, total);
                             lastEmit = now;
+                            lastPercent = percent;
                         }
                     }
                     out.flush();
@@ -251,11 +272,27 @@ public class ApkUpdaterPlugin extends Plugin {
                         call.reject("The downloaded file was empty — the update link is probably wrong.");
                         return;
                     }
-                    // Guard against a truncated transfer reaching the installer.
+                    // Refuse truncated, stale, or corrupted release assets before
+                    // they reach Android's installer. Expected size also supplies a
+                    // trustworthy denominator when GitHub omits Content-Length.
                     if (total > 0 && received != total) {
                         //noinspection ResultOfMethodCallIgnored
                         temp.delete();
-                        call.reject("The download stopped early (" + received + " of " + total + " bytes). Please try again.");
+                        call.reject("The download size did not match (" + received + " of " + total + " bytes). Please retry on a stable connection.");
+                        return;
+                    }
+                    if (expectedBytes > 0 && received != expectedBytes) {
+                        //noinspection ResultOfMethodCallIgnored
+                        temp.delete();
+                        call.reject("The downloaded APK size does not match the published update. Please retry; no package was installed.");
+                        return;
+                    }
+                    String expectedHash = expectedSha256 == null ? "" : expectedSha256.trim().toLowerCase(java.util.Locale.US);
+                    String actualHash = toHex(digest.digest());
+                    if (!expectedHash.isEmpty() && !expectedHash.equals(actualHash)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        temp.delete();
+                        call.reject("The APK failed its integrity check. Please retry; no package was installed.");
                         return;
                     }
 
@@ -327,7 +364,10 @@ public class ApkUpdaterPlugin extends Plugin {
             // instead of the generic "There was a problem parsing the package".
             PackageInfo candidate;
             try {
-                candidate = ctx.getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+                int archiveFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                        ? android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                        : android.content.pm.PackageManager.GET_SIGNATURES;
+                candidate = ctx.getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(), archiveFlags);
             } catch (Exception invalid) {
                 candidate = null;
             }
@@ -339,6 +379,29 @@ public class ApkUpdaterPlugin extends Plugin {
             if (!ctx.getPackageName().equals(candidate.packageName)) {
                 deleteFile(apk.getAbsolutePath());
                 call.reject("This update is for a different app and was not installed.");
+                return;
+            }
+            try {
+                int signingFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                        ? android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                        : android.content.pm.PackageManager.GET_SIGNATURES;
+                PackageInfo installed = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), signingFlags);
+                long candidateCode = packageVersionCode(candidate);
+                long installedCode = packageVersionCode(installed);
+                if (candidateCode <= installedCode) {
+                    deleteFile(apk.getAbsolutePath());
+                    call.reject("Android update rejected: downloaded version code " + candidateCode
+                            + " is not newer than installed code " + installedCode + ". Download the latest release again.");
+                    return;
+                }
+                if (!sameSigningCertificate(installed, candidate)) {
+                    deleteFile(apk.getAbsolutePath());
+                    call.reject("Android update rejected: this APK was not signed with the installed app's signing key. Do not uninstall the app; contact support so the release can be rebuilt with the original key.");
+                    return;
+                }
+            } catch (Exception validationError) {
+                deleteFile(apk.getAbsolutePath());
+                call.reject("Could not verify the APK version and signing key: " + describe(validationError), validationError);
                 return;
             }
             if (!canInstall(ctx)) {
@@ -618,6 +681,53 @@ public class ApkUpdaterPlugin extends Plugin {
             current = new URL(parsed, location).toString();
         }
         throw new IOException("Too many redirects — the update link looks wrong.");
+    }
+
+    private static long packageVersionCode(PackageInfo info) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return info.getLongVersionCode();
+        //noinspection deprecation
+        return info.versionCode;
+    }
+
+    /** Exact signer match is intentional: every compatible RegisterBook APK
+     * must use the one original signing key so Android can update in place. */
+    private static boolean sameSigningCertificate(PackageInfo installed, PackageInfo candidate) {
+        try {
+            android.content.pm.Signature[] existing;
+            android.content.pm.Signature[] incoming;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    && installed.signingInfo != null && candidate.signingInfo != null) {
+                existing = installed.signingInfo.getApkContentsSigners();
+                incoming = candidate.signingInfo.getApkContentsSigners();
+            } else {
+                //noinspection deprecation
+                existing = installed.signatures;
+                //noinspection deprecation
+                incoming = candidate.signatures;
+            }
+            if (existing == null || incoming == null || existing.length == 0 || incoming.length == 0) return false;
+            java.util.Set<String> a = certificateDigests(existing);
+            java.util.Set<String> b = certificateDigests(incoming);
+            return !a.isEmpty() && a.equals(b);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static java.util.Set<String> certificateDigests(android.content.pm.Signature[] signatures)
+            throws NoSuchAlgorithmException {
+        java.util.Set<String> result = new java.util.TreeSet<>();
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        for (android.content.pm.Signature signature : signatures) {
+            result.add(toHex(sha.digest(signature.toByteArray())));
+        }
+        return result;
+    }
+
+    private static String toHex(byte[] bytes) {
+        StringBuilder out = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) out.append(String.format(java.util.Locale.US, "%02x", b & 0xff));
+        return out.toString();
     }
 
     private static long contentLength(HttpURLConnection conn) {
