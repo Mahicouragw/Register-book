@@ -322,6 +322,25 @@ public class ApkUpdaterPlugin extends Plugin {
                 call.reject("The update file is not on this phone yet. Download it again.");
                 return;
             }
+            // Validate the downloaded archive before showing Android's installer.
+            // This turns bad/HTML/truncated downloads into a useful app message
+            // instead of the generic "There was a problem parsing the package".
+            PackageInfo candidate;
+            try {
+                candidate = ctx.getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+            } catch (Exception invalid) {
+                candidate = null;
+            }
+            if (candidate == null || candidate.applicationInfo == null) {
+                deleteFile(apk.getAbsolutePath());
+                call.reject("The downloaded update is not a valid APK. Please check your connection and download it again.");
+                return;
+            }
+            if (!ctx.getPackageName().equals(candidate.packageName)) {
+                deleteFile(apk.getAbsolutePath());
+                call.reject("This update is for a different app and was not installed.");
+                return;
+            }
             if (!canInstall(ctx)) {
                 JSObject out = new JSObject();
                 out.put("installed", false);
