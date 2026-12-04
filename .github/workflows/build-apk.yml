@@ -7,7 +7,7 @@
 #   1. Copies the website files into www/ (tools/prepare-www.js). That script
 #      also stamps www/rb-build.js with whether Firebase is in this build.
 #   2. Syncs them into the Android project (npx cap sync)
-#   3. Generates a stable signing key (or restores the owner's from secrets)
+#   3. Restores the exact original signing key (fails closed if it is missing)
 #   4. Builds a signed RELEASE APK
 #   5. Publishes it as the asset of a GitHub Release named "RegisterBook APK"
 #
@@ -62,64 +62,28 @@ jobs:
       - name: Sync web assets into the Android project
         run: npx cap sync android
 
-      # The APK must be signed or Android refuses to install an update over
-      # an already-installed copy. The key is cached between runs by its
-      # SHA-256 (Android blocks updates signed with a different key), so
-      # every build after the first can update the app in place.
-      # If the owner later adds KEYSTORE_BASE64 + KEYSTORE_PASSWORD secrets,
-      # those are used instead — that is the Play-Store-strength setup.
-      - name: Provide the signing key
-        id: keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: |
-          set -e
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
-            echo "Using the owner's keystore from repository secrets."
-            echo "$KEYSTORE_BASE64" | base64 -d > android/app/registerbook.jks
-            echo "KEYSTORE_FILE=registerbook.jks" >> "$GITHUB_ENV"
-            echo "KEYSTORE_ALIAS=registerbook" >> "$GITHUB_ENV"
-            echo "STORE_PASS=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "USING_OWN_KEYSTORE=yes" >> "$GITHUB_ENV"
-          else
-            # The key itself is restored (or created) by the cache steps below.
-            echo "KEYSTORE_FILE=registerbook.jks" >> "$GITHUB_ENV"
-            echo "KEYSTORE_ALIAS=registerbook" >> "$GITHUB_ENV"
-            echo "STORE_PASS=registerbook" >> "$GITHUB_ENV"
-          fi
-
-      # Cache the generated key under a FIXED key name.
-      #
-      # Android refuses to install an update signed with a different key, so
-      # every build must reuse the same keystore. A hash of the file cannot be
-      # used (it does not exist on the first run, so the key would change and
-      # the cache would never hit). A fixed key means the first run seeds it
-      # and every later run restores exactly the same signing key.
-      # Skipped when the owner supplies a permanent keystore via secrets.
-      - name: Restore the project signing key
+      # APK updates only work when every release uses the original key used
+      # for v18 onward. Restore that exact cache entry. If GitHub evicts it,
+      # stop the release rather than silently generating a different key that
+      # would force every user to uninstall.
+      - name: Restore the original project signing key
         id: keycache
-        if: env.USING_OWN_KEYSTORE != 'yes'
         uses: actions/cache@v4
         with:
           path: android/app/registerbook.jks
           key: rb-signing-key-v1
 
-      - name: Make sure the signing key exists
-        if: env.USING_OWN_KEYSTORE != 'yes'
+      - name: Require the original signing key
         run: |
-          if [ ! -f android/app/registerbook.jks ]; then
-            echo "No cached key — creating the project's signing key."
-            keytool -genkeypair -v \
-              -keystore android/app/registerbook.jks \
-              -alias registerbook \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass registerbook -keypass registerbook \
-              -dname "CN=RegisterBook, OU=Community, O=RegisterBook, L=Hyderabad, S=Telangana, C=IN"
-            echo "KEYSTORE_CREATED=yes" >> "$GITHUB_ENV"
-          else
-            echo "Restored the existing signing key from cache."
+          set -euo pipefail
+          if [ "${{ steps.keycache.outputs.cache-hit }}" != "true" ] || [ ! -s android/app/registerbook.jks ]; then
+            echo "::error::The original RegisterBook signing key cache is unavailable. Refusing to publish a differently signed APK. Restore the original key before retrying."
+            exit 1
           fi
+          echo "Using the original cached RegisterBook signing key."
+          echo "KEYSTORE_FILE=registerbook.jks" >> "$GITHUB_ENV"
+          echo "KEYSTORE_ALIAS=registerbook" >> "$GITHUB_ENV"
+          echo "STORE_PASS=registerbook" >> "$GITHUB_ENV"
 
       # Patch the ONE existing android { } block instead of appending a second
       # one, and give every build a strictly higher versionCode so Android

@@ -221,6 +221,10 @@ test("the APK workflow signs with a key that survives between builds", () => {
   assert.ok(wf.includes("rb-signing-key-v1"), "signing key cached under a fixed key");
   assert.ok(!wf.includes("hashFiles('android/app/registerbook.jks')"), "not keyed by a missing file");
   assert.ok(wf.includes("registerbook.jks"), "the keystore path is used");
+  assert.ok(wf.includes("steps.keycache.outputs.cache-hit"), "build requires the original cache hit");
+  assert.ok(wf.includes("Refusing to publish a differently signed APK"), "cache eviction cannot silently rotate the signing key");
+  assert.doesNotMatch(wf, /keytool -genkeypair/, "release workflow never creates a replacement key");
+  assert.doesNotMatch(wf, /KEYSTORE_BASE64/, "release cannot silently switch to a different secret keystore");
 });
 
 test("the APK workflow raises versionCode so Android accepts the update", () => {
