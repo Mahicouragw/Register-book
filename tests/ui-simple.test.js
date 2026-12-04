@@ -87,7 +87,7 @@ test("Home: greeting with today's date, 'New for you', and one big create button
   dom.window.close();
 });
 
-test("Library shows OWNER and VIEW-ONLY badges", async () => {
+test("Library labels owned, read-only and writable shared registers", async () => {
   const { dom, w, doc } = loadApp();
   await w.__RB.boot();
 
@@ -116,7 +116,8 @@ test("Library shows OWNER and VIEW-ONLY badges", async () => {
   w.setView("library");
   const shared = doc.getElementById("view-shared").textContent;
   assert.match(shared, /Ward Checklist/);
-  assert.match(shared, /VIEW-ONLY/, "a shared book is badged VIEW-ONLY");
+  assert.match(shared, /Read only/, "a read-only shared book is labeled correctly");
+  assert.match(doc.getElementById("view-shared").textContent, /Access varies by register/);
 
   dom.window.close();
 });
@@ -186,7 +187,7 @@ test("writing a line: no date box on screen, date is saved automatically", async
   dom.window.close();
 });
 
-test("10 lines per page still shifts to the next page automatically", async () => {
+test("15 lines per page still shifts to the next page automatically", async () => {
   const { dom, w, doc } = loadApp();
   await w.__RB.boot();
   w.enterDemo("goldfish");
@@ -194,11 +195,11 @@ test("10 lines per page still shifts to the next page automatically", async () =
   doc.getElementById("newRegName").value = "Pages";
   await w.createRegister();
   const regId = w.__RB.state.reg.id;
-  for (let i = 1; i <= 11; i++) {
+  for (let i = 1; i <= 16; i++) {
     doc.getElementById("newLineText").value = "Line " + i;
     await w.addLine(regId);
   }
-  assert.match(doc.querySelector(".page-info").textContent, /Page 2 of 2/, "the 11th line moved to page 2");
+  assert.match(doc.querySelector(".page-info").textContent, /Page 2 of 2/, "the 16th line moved to page 2");
   dom.window.close();
 });
 

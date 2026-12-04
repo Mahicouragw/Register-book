@@ -386,19 +386,19 @@ test("cloud mode: loads and maps Supabase rows for the owner", async () => {
   dom.window.close();
 });
 
-test("cloud mode: the shared person reads everything and cannot write (RLS blocks it)", async () => {
+test("cloud mode: the shared person reads everything and cannot write", async () => {
   const { dom, w, mock } = await bootCloud(SILVER, seedRows());
   const S = w.RBStore;
   assert.equal(S.sharedWithMe().length, 1, "shared book is listed");
   assert.equal(S.entriesOf("reg1").length, 2, "and its lines are readable");
   assert.equal(S.canEdit(S.sharedWithMe()[0]), false, "viewer is not the owner");
 
-  // INSERT raises the RLS error and is surfaced with a helpful message
-  await assert.rejects(() => S.addEntry("reg1", { text: "Hacked" }), /Row Level Security|row-level security/i);
+  // The client guard rejects this immediately; real Supabase RLS also blocks it.
+  await assert.rejects(() => S.addEntry("reg1", { text: "Hacked" }), /writing access/i);
 
-  // UPDATE / DELETE are filtered out by RLS (0 rows touched, no error) — the data must not change
-  await S.updateEntry("e1", { text: "changed" });
-  await S.deleteEntry("e1");
+  // The model guard rejects writes early; database RLS remains the backstop.
+  await assert.rejects(() => S.updateEntry("e1", { text: "changed" }), /writing access/i);
+  await assert.rejects(() => S.deleteEntry("e1"), /writing access/i);
   await S.deleteRegister("reg1");
   await assert.rejects(() => S.shareWithUser("reg1", PRIYA), /Row Level Security/i, "viewer cannot share someone else's book");
   const onServer = mock.db.rb_entries.find(e => e.id === "e1");

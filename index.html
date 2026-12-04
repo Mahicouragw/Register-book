@@ -116,17 +116,17 @@
           </select>
         </div>
         <div class="note auto-date" id="newRegDatePreview"></div>
-        <div class="row mt12"><button class="btn btn-primary" id="createRegBtn" onclick="createRegister()">Create book</button><button class="btn" onclick="closeCreateModal()">Cancel</button><span class="small muted">Unlimited pages — 10 lines per page.</span></div>
+        <div class="row mt12"><button class="btn btn-primary" id="createRegBtn" onclick="createRegister()">Create book</button><button class="btn" onclick="closeCreateModal()">Cancel</button><span class="small muted">Unlimited pages — 15 lines per page.</span></div>
       </div>
     </div>
   </div>
 
   <div id="shareModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="shareModalTitle">
     <div class="modal-card">
-      <div class="modal-head"><h3 id="shareModalTitle">Share register — view only</h3><button class="btn btn-sm" onclick="closeShareModal()" aria-label="Close">✕</button></div>
+      <div class="modal-head"><h3 id="shareModalTitle">Share register</h3><button class="btn btn-sm" onclick="closeShareModal()" aria-label="Close">✕</button></div>
       <div class="modal-body">
         <input type="hidden" id="shareRegId">
-        <div class="small muted" style="margin-bottom:10px">Sharing <b id="shareRegName"></b>. The person can read every page and search, but <b>cannot edit</b>. Only the creator can change a register.</div>
+        <div class="small muted" style="margin-bottom:10px">Sharing <b id="shareRegName"></b>. Choose whether they can only read, or also add, edit and delete entries.</div>
 
         <div class="form-row" id="shareRegRow"><label for="shareRegSelect">Register to share</label><select id="shareRegSelect"></select></div>
 
@@ -140,8 +140,9 @@
         </div>
 
         <div class="form-row"><label for="shareGroupSelect">Or share to a whole group at once</label><select id="shareGroupSelect"></select></div>
+        <div class="form-row"><label for="sharePermission">Access level</label><select id="sharePermission"><option value="view">Read only</option><option value="edit">Can write and edit entries</option></select></div>
 
-        <div class="row"><button class="btn btn-primary" onclick="doShare()">Share view-only</button><button class="btn" onclick="closeShareModal()">Cancel</button></div>
+        <div class="row"><button class="btn btn-primary" onclick="doShare()">Share register</button><button class="btn" onclick="closeShareModal()">Cancel</button></div>
 
         <div id="shareExisting" class="mt12 small"></div>
       </div>

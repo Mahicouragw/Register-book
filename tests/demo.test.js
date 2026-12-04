@@ -71,7 +71,7 @@ test("login gate: Google button present, friendly message when Supabase is not c
   dom.window.close();
 });
 
-test("demo login + create register: date auto-filled, 10 lines per page, auto page shift", async () => {
+test("demo login + create register: date auto-filled, 15 lines per page, auto page shift", async () => {
   const { dom, w, doc } = loadApp();
   await w.__RB.boot();
   w.enterDemo("goldfish");
@@ -94,18 +94,18 @@ test("demo login + create register: date auto-filled, 10 lines per page, auto pa
   assert.ok(regId, "register created");
   assert.equal(w.__RB.state.view, "registerDetail");
   assert.match(doc.getElementById("view-registerDetail").textContent, /Test Checklist/);
-  assert.equal(doc.querySelectorAll("#view-registerDetail .paper-body .line").length, 10, "a page shows 10 lines");
+  assert.equal(doc.querySelectorAll("#view-registerDetail .paper-body .line").length, 15, "a page shows 15 lines");
   assert.equal(doc.getElementById("newLineDate").value, todayIso(), "new line date is today");
 
-  await addLines(w, doc, regId, Array.from({ length: 10 }, (_, i) => `Line ${i + 1}`));
-  assert.equal(w.__RB.store.entriesOf(regId).length, 10);
-  assert.equal(w.__RB.state.reg.page, 1, "10 lines still on page 1");
+  await addLines(w, doc, regId, Array.from({ length: 15 }, (_, i) => `Line ${i + 1}`));
+  assert.equal(w.__RB.store.entriesOf(regId).length, 15);
+  assert.equal(w.__RB.state.reg.page, 1, "15 lines still on page 1");
   assert.match(doc.querySelector(".page-info").textContent, /Page 1 of 1/);
 
-  doc.getElementById("newLineText").value = "Line 11";
+  doc.getElementById("newLineText").value = "Line 16";
   await w.addLine(regId);
-  assert.equal(w.__RB.store.entriesOf(regId).length, 11);
-  assert.equal(w.__RB.state.reg.page, 2, "11th line moved to page 2");
+  assert.equal(w.__RB.store.entriesOf(regId).length, 16);
+  assert.equal(w.__RB.state.reg.page, 2, "16th line moved to page 2");
   assert.match(doc.querySelector(".page-info").textContent, /Page 2 of 2/);
   assert.match(doc.getElementById("toast").textContent, /full — moved to Page 2/);
 
@@ -366,5 +366,47 @@ test("demo data is shared between demo people in one browser (localStorage)", as
   w.__RB.store.initDemo("goldfish");
   assert.ok(w.__RB.store.myRegisters().some(r => r.id === id), "register persisted in localStorage");
 
+  dom.window.close();
+});
+
+test("register owner can grant writer access; invited writer can add, edit and delete entries", async () => {
+  const { dom, w, doc } = loadApp();
+  await w.__RB.boot();
+  w.enterDemo("goldfish");
+  w.openCreateModal();
+  doc.getElementById("newRegName").value = "Writer Access Book";
+  await w.createRegister();
+  const regId = w.__RB.state.reg.id;
+  await addLines(w, doc, regId, ["Original sentence"]);
+  w.openShareModal(regId);
+  doc.getElementById("shareUserInput").value = "Silver";
+  w.handleShareUserInput("Silver");
+  doc.querySelector("#shareSuggest div").click();
+  doc.getElementById("sharePermission").value = "edit";
+  await w.doShare();
+  assert.equal(w.__RB.store.sharesOf(regId)[0].permission, "edit", "share dialog records writer role");
+
+  w.enterDemo("silverfish");
+  w.openRegister(regId);
+  assert.ok(doc.querySelector(".owner-banner"));
+  assert.match(doc.querySelector(".owner-banner").textContent, /writing access/i);
+  assert.ok(doc.getElementById("newLineText"), "writer sees the writing field");
+  assert.equal(doc.querySelectorAll(".add-line button.add-btn-xl").length, 0, "there is no Add line button");
+  assert.equal(doc.querySelectorAll(".line-actions button").length, 3, "writer can complete, edit and delete entries");
+
+  const before = w.__RB.store.entriesOf(regId).length;
+  doc.getElementById("newLineText").value = "Writer added this entry";
+  await w.addLine(regId);
+  assert.equal(w.__RB.store.entriesOf(regId).length, before + 1, "writer may add an entry");
+  const firstId = w.__RB.store.entriesOf(regId)[0].id;
+  await w.__RB.store.updateEntry(firstId, { text: "Edited by writer" });
+  assert.equal(w.__RB.store.entriesOf(regId)[0].text, "Edited by writer");
+  await w.__RB.store.deleteEntry(firstId);
+  assert.equal(w.__RB.store.entriesOf(regId).some(e => e.id === firstId), false);
+  w.enterDemo("goldfish");
+  await w.__RB.store.changeSharePermission(w.__RB.store.sharesOf(regId)[0].id, "view");
+  assert.equal(w.__RB.store.sharesOf(regId)[0].permission, "view", "owner can revoke writing without removing read access");
+  w.enterDemo("silverfish");
+  assert.equal(w.__RB.store.canEdit(w.__RB.store.registersVisible().find(r => r.id === regId)), false, "role change removes writer access");
   dom.window.close();
 });
