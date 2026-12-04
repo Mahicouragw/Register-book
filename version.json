@@ -1,12 +1,14 @@
 {
-  "version_name": "1.0.25",
-  "version_code": 25,
+  "version_name": "1.0.26",
+  "version_code": 26,
   "title": "Update to the latest version",
   "changelog": "Bug fixes, faster performance, and new features.",
   "apk_url": "https://github.com/Mahicouragw/Register-book/releases/download/apk-latest/RegisterBook.apk",
+  "apk_sha256": "a55a180035397f8ff81f346e0b7cbab8f5c8387f948c0e502553bcd8abe045ba",
+  "apk_size_bytes": 4706588,
   "bundle_url": "https://github.com/Mahicouragw/Register-book/releases/download/apk-latest/bundle.zip",
-  "bundle_version": 25,
-  "bundle_sha256": "308c5f7bd22d39d87602b793676bf7fb829bcd4158b09beb3e30f5aec526bb91",
+  "bundle_version": 26,
+  "bundle_sha256": "8f376fcb776d34d4cd6cab97e00d574793fa6f31020050d3c11ca74ab88d6a4d",
   "force_update": false,
   "force_update_through": 24
 }
