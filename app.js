@@ -2643,12 +2643,23 @@
       toast("Refreshed ✓");
     } catch (e) { toast(e.message || "Refresh failed"); }
   }
+  let autoRefreshInFlight = false;
   function autoRefreshTick() {
-    if (S.isDemo() || document.hidden) return;
+    if (S.isDemo() || document.hidden || autoRefreshInFlight || state.busy) return;
     if (document.querySelector(".modal.open")) return;
-    const a = document.activeElement;
-    if (a && ["INPUT", "TEXTAREA", "SELECT"].includes(a.tagName)) return;
-    S.refresh().then(() => { renderAll(); checkRingingCalls(); }).catch(() => {});
+    // A full render replaces the accessibility tree and can drop TalkBack's
+    // virtual cursor even when DOM focus is on body. Only refresh while the
+    // app is genuinely idle; never replace a focused/interactive subtree.
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement) return;
+    autoRefreshInFlight = true;
+    S.refresh().then(() => {
+      if (!document.hidden && !document.querySelector(".modal.open") &&
+          (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)) {
+        renderAll();
+      }
+      checkRingingCalls();
+    }).catch(() => {}).finally(() => { autoRefreshInFlight = false; });
   }
   function startAutoRefresh() {
     clearInterval(state.timer);
