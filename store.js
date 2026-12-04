@@ -241,7 +241,7 @@
       return "The database tables are not created yet. In Supabase open SQL Editor, paste and run supabase/migrations.sql, then refresh this page.";
     }
     if (/row-level security|permission denied|new row violates/i.test(msg)) {
-      return "The database blocked that action (Row Level Security). Only the creator can edit a register. If you are the creator, check the RLS policies in supabase/migrations.sql.";
+      return "The database blocked that action (Row Level Security). You need writing access to this register; ask its owner to grant it, or check the RLS policies in supabase/migrations.sql.";
     }
     if (/jwt|api key|invalid api key|no api key/i.test(msg)) {
       return "The Supabase URL or publishable key in config.js looks wrong. Copy them again from Project Settings → API.";
@@ -423,7 +423,7 @@
     return DB.groupMembers.filter(m => m.groupId === groupId).map(m => m.userId);
   }
   function sharesOf(regId) { return DB.shares.filter(s => s.registerId === regId); }
-  function canEdit(reg) { return !!reg && reg.ownerId === me.id; }
+  function canEdit(reg) { return !!reg && (reg.ownerId === me.id || DB.shares.some(s => s.registerId === reg.id && s.sharedWithUserId === me.id && s.permission === "edit")); }
   function canView(reg) {
     return !!reg && (reg.ownerId === me.id || DB.shares.some(s => s.registerId === reg.id && s.sharedWithUserId === me.id));
   }
@@ -492,6 +492,8 @@
   }
 
   async function addEntry(registerId, { date, text, note, qty, amount }) {
+    const register = DB.registers.find(r => r.id === registerId);
+    if (!canEdit(register)) throw new Error("You do not have writing access to this register");
     const existing = entriesOf(registerId);
     const seq = existing.reduce((mx, e) => Math.max(mx, e.seq || 0), 0) + 1;
     const entry = {
@@ -511,6 +513,9 @@
   }
 
   async function updateEntry(id, patch) {
+    const current = DB.entries.find(e => e.id === id);
+    const register = current && DB.registers.find(r => r.id === current.registerId);
+    if (!canEdit(register)) throw new Error("You do not have writing access to this register");
     if (mode === "demo") {
       const e = DB.entries.find(x => x.id === id);
       if (e) Object.assign(e, patch);
@@ -527,6 +532,9 @@
   }
 
   async function deleteEntry(id) {
+    const current = DB.entries.find(e => e.id === id);
+    const register = current && DB.registers.find(r => r.id === current.registerId);
+    if (!canEdit(register)) throw new Error("You do not have writing access to this register");
     if (mode === "demo") {
       DB.entries = DB.entries.filter(e => e.id !== id);
       persist(); return;
@@ -547,14 +555,20 @@
   }
 
   // ---- writes: sharing ----
-  async function shareWithUser(registerId, userId) {
+  async function shareWithUser(registerId, userId, permission) {
     const p = profile(userId);
-    if (DB.shares.some(s => s.registerId === registerId && s.sharedWithUserId === userId)) {
-      return { already: true, name: p.name };
+    const access = permission === "edit" ? "edit" : "view";
+    const existing = DB.shares.find(s => s.registerId === registerId && s.sharedWithUserId === userId);
+    if (existing) {
+      if (existing.permission === access) return { already: true, name: p.name, permission: access };
+      if (mode === "demo") { existing.permission = access; persist(); return { already: false, name: p.name, permission: access, changed: true }; }
+      await upd("rb_shares", existing.id, { permission: access });
+      await refreshCloud();
+      return { already: false, name: p.name, permission: access, changed: true };
     }
     const row = {
       id: uid("shr"), registerId, sharedWithUserId: userId,
-      sharedWithEmail: p.email || "", permission: "view", sharedBy: me.id,
+      sharedWithEmail: p.email || "", permission: access, sharedBy: me.id,
       groupId: null, createdAt: new Date().toISOString()
     };
     if (mode === "demo") {
@@ -562,39 +576,59 @@
     }
     await ins("rb_shares", {
       id: row.id, register_id: registerId, shared_with_user_id: userId,
-      shared_with_email: p.email || null, permission: "view", shared_by: me.id
+      shared_with_email: p.email || null, permission: access, shared_by: me.id
     });
     await refreshCloud();
     return { already: false, name: p.name };
   }
 
-  async function shareWithGroup(registerId, groupId) {
+  async function shareWithGroup(registerId, groupId, permission) {
+    const access = permission === "edit" ? "edit" : "view";
     const g = DB.groups.find(x => x.id === groupId);
     if (!g) throw new Error("Group not found");
     const members = groupMembers(groupId).filter(id => id !== me.id);
     let added = 0;
     const rows = [];
+    const permissionUpdates = [];
     for (const userId of members) {
-      if (DB.shares.some(s => s.registerId === registerId && s.sharedWithUserId === userId)) continue;
+      const existing = DB.shares.find(s => s.registerId === registerId && s.sharedWithUserId === userId);
+      if (existing) {
+        if (existing.permission !== access) permissionUpdates.push(existing);
+        continue;
+      }
       const p = profile(userId);
       rows.push({
         id: uid("shr"), registerId, sharedWithUserId: userId,
-        sharedWithEmail: p.email || "", permission: "view", sharedBy: me.id,
+        sharedWithEmail: p.email || "", permission: access, sharedBy: me.id,
         groupId, createdAt: new Date().toISOString()
       });
       added++;
     }
-    if (!rows.length) return { already: true, name: g.name, added: 0 };
+    if (!rows.length && !permissionUpdates.length) return { already: true, name: g.name, added: 0 };
     if (mode === "demo") {
-      rows.forEach(r => DB.shares.push(r)); persist();
-      return { already: false, name: g.name, added };
+      rows.forEach(r => DB.shares.push(r));
+      permissionUpdates.forEach(r => { r.permission = access; });
+      persist();
+      return { already: false, name: g.name, added, updated: permissionUpdates.length, permission: access };
     }
-    await ins("rb_shares", rows.map(r => ({
+    if (rows.length) await ins("rb_shares", rows.map(r => ({
       id: r.id, register_id: r.registerId, shared_with_user_id: r.sharedWithUserId,
-      shared_with_email: r.sharedWithEmail || null, permission: "view", shared_by: me.id, group_id: groupId
+      shared_with_email: r.sharedWithEmail || null, permission: access, shared_by: me.id, group_id: groupId
     })));
+    for (const share of permissionUpdates) await upd("rb_shares", share.id, { permission: access });
     await refreshCloud();
-    return { already: false, name: g.name, added };
+    return { already: false, name: g.name, added, updated: permissionUpdates.length, permission: access };
+  }
+
+  async function changeSharePermission(shareId, permission) {
+    const share = DB.shares.find(s => s.id === shareId);
+    if (!share) throw new Error("Share not found");
+    const register = DB.registers.find(r => r.id === share.registerId);
+    if (!register || register.ownerId !== me.id) throw new Error("Only the register owner can change sharing access");
+    const access = permission === "edit" ? "edit" : "view";
+    if (mode === "demo") { share.permission = access; persist(); return; }
+    await upd("rb_shares", shareId, { permission: access });
+    await refreshCloud();
   }
 
   async function removeShare(shareId) {
@@ -629,7 +663,7 @@
       DB.shares.filter(s => s.groupId === groupId).forEach(s => {
         if (!DB.shares.some(x => x.registerId === s.registerId && x.sharedWithUserId === userId)) {
           const p = profile(userId);
-          DB.shares.push({ id: uid("shr"), registerId: s.registerId, sharedWithUserId: userId, sharedWithEmail: p.email || "", permission: "view", sharedBy: me.id, groupId, createdAt: new Date().toISOString() });
+          DB.shares.push({ id: uid("shr"), registerId: s.registerId, sharedWithUserId: userId, sharedWithEmail: p.email || "", permission: s.permission || "view", sharedBy: me.id, groupId, createdAt: new Date().toISOString() });
         }
       });
       persist();
@@ -641,7 +675,7 @@
       .filter(s => !DB.shares.some(x => x.registerId === s.registerId && x.sharedWithUserId === userId))
       .map(s => {
         const p = profile(userId);
-        return { id: uid("shr"), register_id: s.registerId, shared_with_user_id: userId, shared_with_email: p.email || null, permission: "view", shared_by: me.id, group_id: groupId };
+        return { id: uid("shr"), register_id: s.registerId, shared_with_user_id: userId, shared_with_email: p.email || null, permission: s.permission || "view", shared_by: me.id, group_id: groupId };
       });
     if (newRows.length) await ins("rb_shares", newRows);
     await refreshCloud();
@@ -1143,7 +1177,7 @@
     canEdit, canView, isFriend, pendingIncoming, pendingOutgoing, friends, otherProfiles,
     messagesBetween, groupMessages, searchPeople,
     createRegister, addEntry, updateEntry, deleteEntry, deleteRegister,
-    shareWithUser, shareWithGroup, removeShare,
+    shareWithUser, shareWithGroup, changeSharePermission, removeShare,
     createGroup, addGroupMember, sendGroupMessage, sendDirectMessage,
     sendFriendRequest, respondFriendRequest,
     notifications, unreadNotifications, markNotificationRead, markAllNotificationsRead, clearNotification,

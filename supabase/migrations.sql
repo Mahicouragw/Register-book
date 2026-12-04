@@ -67,13 +67,16 @@ create table if not exists public.rb_shares (
   register_id text not null references public.rb_registers(id) on delete cascade,
   shared_with_user_id uuid not null references auth.users(id) on delete cascade,
   shared_with_email text,
-  permission text not null default 'view' check (permission = 'view'),
+  permission text not null default 'view' check (permission in ('view', 'edit')),
   shared_by uuid references auth.users(id) on delete set null,
   group_id text references public.rb_groups(id) on delete set null,
   created_at timestamptz not null default now()
 );
 -- If an older draft of this file was already run, add the new column safely:
 alter table public.rb_shares add column if not exists group_id text references public.rb_groups(id) on delete set null;
+-- Upgrade older installs that only allowed view shares.
+alter table public.rb_shares drop constraint if exists rb_shares_permission_check;
+alter table public.rb_shares add constraint rb_shares_permission_check check (permission in ('view', 'edit'));
 create index if not exists rb_shares_register_idx on public.rb_shares(register_id);
 create index if not exists rb_shares_user_idx on public.rb_shares(shared_with_user_id);
 
@@ -143,6 +146,21 @@ as $$
   );
 $$;
 
+create or replace function public.rb_can_edit_register(reg_id text)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.rb_registers r
+    where r.id = reg_id and r.owner_id = auth.uid()
+  ) or exists (
+    select 1 from public.rb_shares s
+    where s.register_id = reg_id
+      and s.shared_with_user_id = auth.uid()
+      and s.permission = 'edit'
+  );
+$$;
+
 create or replace function public.rb_is_group_member(gid text)
 returns boolean
 language sql stable security definer set search_path = public
@@ -200,17 +218,17 @@ create policy rb_entries_read on public.rb_entries
 
 drop policy if exists rb_entries_insert on public.rb_entries;
 create policy rb_entries_insert on public.rb_entries
-  for insert to authenticated with check (public.rb_owns_register(register_id));
+  for insert to authenticated with check (public.rb_can_edit_register(register_id));
 
 drop policy if exists rb_entries_update on public.rb_entries;
 create policy rb_entries_update on public.rb_entries
   for update to authenticated
-  using (public.rb_owns_register(register_id))
-  with check (public.rb_owns_register(register_id));
+  using (public.rb_can_edit_register(register_id))
+  with check (public.rb_can_edit_register(register_id));
 
 drop policy if exists rb_entries_delete on public.rb_entries;
 create policy rb_entries_delete on public.rb_entries
-  for delete to authenticated using (public.rb_owns_register(register_id));
+  for delete to authenticated using (public.rb_can_edit_register(register_id));
 
 -- ---------------------------------------------------------------- policies: shares
 drop policy if exists rb_shares_read on public.rb_shares;
@@ -226,6 +244,11 @@ create policy rb_shares_insert on public.rb_shares
   for insert to authenticated with check (
     public.rb_owns_register(register_id) and shared_by = auth.uid()
   );
+
+drop policy if exists rb_shares_update on public.rb_shares;
+create policy rb_shares_update on public.rb_shares
+  for update to authenticated using (public.rb_owns_register(register_id))
+  with check (public.rb_owns_register(register_id));
 
 drop policy if exists rb_shares_delete on public.rb_shares;
 create policy rb_shares_delete on public.rb_shares

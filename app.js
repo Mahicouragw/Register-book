@@ -18,7 +18,7 @@
     "Stock Register": "📦",
     "General Register": "📒"
   };
-  const LINES_PER_PAGE = 10;
+  const LINES_PER_PAGE = 15;
 
   const state = {
     view: "home",
@@ -39,6 +39,25 @@
   // ---------------------------------------------------------------- helpers
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+  // User-provided real recordings. WAV format is served directly by the app.
+  const registerSounds = {
+    line: new window.Audio("./sounds/line-saved.wav"),
+    page: new window.Audio("./sounds/page-turn.wav")
+  };
+  function unlockLineAudio() {
+    // Prime the audio elements inside a user gesture for mobile browser policy.
+    Object.values(registerSounds).forEach(audio => {
+      try { audio.load(); } catch (e) { /* optional sound */ }
+    });
+  }
+  function playLineBell(pageChange) {
+    const audio = registerSounds[pageChange ? "page" : "line"];
+    try {
+      audio.pause();
+      audio.currentTime = 0;
+      audio.play().catch(() => {});
+    } catch (e) { /* sound is optional; never block saving/navigation */ }
   }
   function toast(msg, ms) {
     const c = $("#toast");
@@ -350,7 +369,7 @@
     community: ["Community", "People, friends, groups and chats"],
     settings: ["Settings", "Your account, notifications and legal"],
     inbox: ["Notifications", "Messages, friend requests, group invites and calls"],
-    registerDetail: ["Register book", "10 lines per page • unlimited pages"],
+    registerDetail: ["Register book", "15 lines per page • unlimited pages"],
     qbookEditor: ["Question book", "Write your questions • add pages any time"],
     qbookAnswer: ["Answer book", "Answer on the lined pages • save and continue later"],
     qbookResults: ["Completed book", "Every original question with the answer given"]
@@ -449,7 +468,7 @@
         <div class="strong">${esc(reg.name)}</div>
         <div class="small muted">${esc(reg.type)}${extra} • ${pages} page${pages === 1 ? "" : "s"} • ${entries.length} line${entries.length === 1 ? "" : "s"}${total !== null ? ` • ₹${total}` : ""}</div>
       </div>
-      ${mine ? `<span class="badge badge-green">Owner</span>` : `<span class="badge badge-gray">View only</span>`}
+      ${mine ? `<span class="badge badge-green">Owner</span>` : `<span class="badge ${S.canEdit(reg) ? "badge-green" : "badge-gray"}">${S.canEdit(reg) ? "Can write" : "Read only"}</span>`}
     </div>`;
   }
 
@@ -577,7 +596,7 @@
       <div class="card mt12">
         <div class="card-head">
           <h3>Shared with me — ${regs.length}</h3>
-          <span class="badge badge-amber">VIEW-ONLY — you can read and search, not edit</span>
+          <span class="badge badge-amber">Access varies by register — read-only or can write</span>
         </div>
         <div class="list">
           ${regs.length ? regs.map(r => registerRow(r, { showOwner: true })).join("") :
@@ -829,6 +848,7 @@
     const me = S.me;
     const owner = profileOf(reg.ownerId);
     const editable = canEdit(reg);
+    const owns = reg.ownerId === me.id;
     const entries = S.entriesOf(reg.id);
     const total = entries.length;
     const totalPages = Math.max(1, Math.ceil(total / LINES_PER_PAGE));
@@ -873,8 +893,8 @@
     const shareChips = shares.map(s => {
       const p = profileOf(s.sharedWithUserId);
       const g = s.groupId ? S.data.groups.find(x => x.id === s.groupId) : null;
-      return `<span class="chip ${editable ? "removable" : ""}" ${editable ? `onclick="removeShareConfirm('${s.id}')" title="Remove access"` : ""}>
-        ${avatar(p, "sm")}${esc(p.name)}${g ? ` · ${esc(g.name)}` : ""} • view only${editable ? " ✕" : ""}
+      return `<span class="chip ${owns ? "removable" : ""}" ${owns ? `onclick="removeShareConfirm('${s.id}')" title="Remove access"` : ""}>
+        ${avatar(p, "sm")}${esc(p.name)}${g ? ` · ${esc(g.name)}` : ""} • ${s.permission === "edit" ? "can edit" : "read only"}${editable ? " ✕" : ""}
       </span>`;
     }).join(" ");
 
@@ -888,18 +908,19 @@
               <span>• by <b>${esc(owner.name)}</b></span>
               <span>• created ${esc(fmtDay(reg.createdAt))}</span>
               <span>• ${total} line${total === 1 ? "" : "s"} • ${totalPages} page${totalPages === 1 ? "" : "s"} (unlimited)</span>
-              ${editable ? `<span class="badge badge-green">Owner — can edit</span>` : `<span class="badge badge-amber">View only</span>`}
+              ${reg.ownerId === me.id ? `<span class="badge badge-green">Owner — full access</span>` : `<span class="badge ${editable ? "badge-green" : "badge-amber"}">${editable ? "Can write" : "Read only"}</span>`}
             </div>
           </div>
           <div class="paper-tabs">
-            <button class="btn btn-sm" onclick="openShareModal('${reg.id}')">Share</button>
-            ${editable ? `<button class="btn btn-sm btn-ghost" style="color:#dc2626" onclick="deleteRegister('${reg.id}')">Delete book</button>` : ""}
+            ${owns ? `<button class="btn btn-sm" onclick="openShareModal('${reg.id}')">Share</button><button class="btn btn-sm btn-ghost" style="color:#dc2626" onclick="deleteRegister('${reg.id}')">Delete book</button>` : ""}
           </div>
         </div>
 
-        ${editable
-          ? `<div class="owner-banner">✍️ You created this register — you can add, edit and delete lines. Anyone you share it with gets <b>view-only</b> access.</div>`
-          : `<div class="view-only-banner">👁️ <b>View only</b> — ${esc(owner.name)} created this register. You can read every page and search it, but you cannot add, edit or delete. Only the creator can change it. (Enforced by Row Level Security in Supabase.)</div>`}
+        ${reg.ownerId === me.id
+          ? `<div class="owner-banner">✍️ You own this register. You can manage entries and grant each person read-only or writing access.</div>`
+          : editable
+            ? `<div class="owner-banner">✍️ ${esc(owner.name)} gave you writing access. You can add, edit and delete entries.</div>`
+            : `<div class="view-only-banner">👁️ <b>Read only</b> — ${esc(owner.name)} shared this register with you. You can read and search, but cannot add, edit or delete entries.</div>`}
 
         <div class="paper-search">
           <div class="search-wrap">
@@ -915,8 +936,9 @@
         <div class="page-bar">
           <button class="btn btn-sm" onclick="changePage(-1)" ${page <= 1 ? "disabled" : ""}>← Previous</button>
           <span class="page-info">Page ${page} of ${totalPages}</span>
-          <input id="gotoPage" type="number" min="1" max="${totalPages}" placeholder="Page #" style="width:88px;padding:7px 8px;border:1px solid var(--border);border-radius:8px;min-height:34px">
-          <button class="btn btn-sm" onclick="gotoPageInput(${totalPages})">Go</button>
+          <label class="sr-only" for="gotoPage">Page number, from 1 to ${totalPages}</label>
+          <input id="gotoPage" type="number" min="1" max="${totalPages}" value="${page}" placeholder="Page #" aria-label="Page number, 1 to ${totalPages}" title="Type a page number and press Enter" onkeydown="if(event.key==='Enter'){event.preventDefault();gotoPageInput(${totalPages})}" style="width:100px;padding:7px 8px;border:1px solid var(--border);border-radius:8px;min-height:38px">
+          <button class="btn btn-sm" onclick="gotoPageInput(${totalPages})" aria-label="Go to entered page">Go</button>
           <button class="btn btn-sm" onclick="changePage(1)" ${page >= totalPages ? "disabled" : ""}>Next →</button>
           ${pageAmount !== null ? `<span class="page-total">Page total: ₹${pageAmount}</span>` : ""}
           ${bookAmount !== null ? `<span class="page-total">Book total: ₹${bookAmount}</span>` : ""}
@@ -926,9 +948,8 @@
         ${editable ? `
         <div class="add-line">
           <label class="sr-only" for="newLineText">Write a line</label>
-          <textarea id="newLineText" class="add-line-main" rows="2" placeholder="Write a line…" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();addLine('${reg.id}')}"></textarea>
+          <textarea id="newLineText" class="add-line-main" rows="2" placeholder="Write a line…" onfocus="unlockLineAudio()" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();addLine('${reg.id}')}"></textarea>
           ${reg.type === "Bill Book" ? `<input id="newLineQty" type="number" min="0" step="1" placeholder="Qty" aria-label="Quantity"><input id="newLineAmt" type="number" min="0" step="0.01" placeholder="₹ Amount" aria-label="Amount in rupees">` : ""}
-          <button class="btn btn-primary add-btn add-btn-xl" onclick="addLine('${reg.id}')">＋ Add line</button>
           <div class="add-line-foot">
             <button type="button" class="link-btn" id="lineDateToggle" onclick="toggleLineDate()" aria-expanded="false" aria-controls="lineDateWrap">Use a different date?</button>
           </div>
@@ -938,12 +959,12 @@
             <button class="btn btn-sm" onclick="useTodayForLine()">Back to today</button>
           </div>
         </div>
-        <div class="small muted" style="padding:0 16px 12px var(--rail)">Today's date is saved automatically. When a page fills (10 lines), the next line moves to a new page — we tell you.</div>`
+        <div class="small muted" style="padding:0 16px 12px var(--rail)">Press Enter to save this line and move to the next; Shift+Enter adds a paragraph. A recorded interface sound marks each saved line, and a distinct page-forward sound marks the 15th line/page change. After 15 entries, writing continues on the next page automatically.</div>`
         : `<div class="small muted" style="padding:12px 16px 12px var(--rail);background:#fef2f2;border-top:1px solid #fecaca">Editing is disabled — you have view-only access. ${S.isDemo() ? `Switch to ${esc(owner.name)} in Settings → Demo switcher to edit.` : "Only the creator can change this register."}</div>`}
       </div>
 
       <div class="card mt12">
-        <div class="card-head"><h3>Shared with</h3>${editable ? `<button class="btn btn-sm" onclick="openShareModal('${reg.id}')">+ Share this register</button>` : `<span class="badge badge-gray">View only</span>`}</div>
+        <div class="card-head"><h3>Shared with</h3>${owns ? `<button class="btn btn-sm" onclick="openShareModal('${reg.id}')">+ Share this register</button>` : `<span class="badge badge-gray">${editable ? "Can write" : "Read only"}</span>`}</div>
         <div class="card-pad small">
           ${shares.length ? `<div class="inline">${shareChips}</div>` : `<span class="muted">Not shared yet.${editable ? " Use Share to give someone read-only access." : ""}</span>`}
         </div>
@@ -1483,18 +1504,22 @@
   }
   function changePage(delta) {
     const total = pageCount(state.reg.id);
-    state.reg.page = Math.min(Math.max(1, (state.reg.page || 1) + delta), total);
+    const previous = state.reg.page || 1;
+    state.reg.page = Math.min(Math.max(1, previous + delta), total);
     state.reg.highlightDate = null;
     renderRegisterDetail();
+    if (state.reg.page !== previous) playLineBell(true);
   }
   function gotoPageInput(max) {
     const inp = $("#gotoPage");
     let v = parseInt(inp && inp.value, 10);
     if (isNaN(v) || v < 1) v = 1;
     if (v > max) v = max;
+    const previous = state.reg.page || 1;
     state.reg.page = v;
     state.reg.highlightDate = null;
     renderRegisterDetail();
+    if (v !== previous) playLineBell(true);
   }
 
   async function addLine(regId) {
@@ -1524,9 +1549,14 @@
       state.reg.page = pageAfter;
       state.reg.highlightDate = null;
       state.insideSearch = "";
-      if (pageAfter > pageBefore) toast(`Page ${pageBefore} is full — moved to Page ${pageAfter} ✓`);
+      const pageChanged = pageAfter > pageBefore;
+      playLineBell(pageChanged);
+      if (pageChanged) toast(`Page ${pageBefore} is full — moved to Page ${pageAfter} ✓`);
       else if (after % LINES_PER_PAGE === 0) toast(`Page ${pageAfter} is now full — your next line starts Page ${pageAfter + 1}.`);
       renderAll();
+      // The line was saved on Enter. Put the cursor into the fresh line so the
+      // user can keep writing without reaching for an Add button.
+      setTimeout(() => { const next = $("#newLineText"); if (next) next.focus(); }, 0);
     } catch (e) {
       toast(e.message || "Could not add the line");
     } finally {
@@ -1639,6 +1669,8 @@
     $("#shareUserInput").dataset.userId = "";
     $("#shareGroupSelect").innerHTML = `<option value="">— Pick a group —</option>` + S.myGroups().map(g => `<option value="${g.id}">${esc(g.name)} (${S.groupMembers(g.id).length})</option>`).join("");
     $("#shareGroupSelect").value = "";
+    const permissionSelect = $("#sharePermission");
+    if (permissionSelect) { permissionSelect.value = "view"; permissionSelect.onchange = renderShareSelected; }
     $("#shareGroupSelect").onchange = () => {
       state.share.groupId = $("#shareGroupSelect").value;
       if (state.share.groupId) { state.share.userId = null; $("#shareUserInput").value = ""; }
@@ -1659,11 +1691,14 @@
     const shares = S.sharesOf(reg.id);
     const box = $("#shareExisting");
     if (!box) return;
-    box.innerHTML = `<div class="muted" style="font-weight:700;margin-bottom:6px">People with view access (${shares.length})</div>` +
+    box.innerHTML = `<div class="muted" style="font-weight:700;margin-bottom:6px">People with access (${shares.length})</div>` +
       (shares.length
         ? `<div class="inline">${shares.map(s => {
             const p = profileOf(s.sharedWithUserId);
-            return `<span class="chip removable" onclick="removeShareConfirm('${s.id}')" title="Remove access">${avatar(p, "sm")}${esc(p.name)} ✕</span>`;
+            const role = s.permission === "edit" ? "writer" : "read-only";
+            const nextPermission = s.permission === "edit" ? "view" : "edit";
+            const nextLabel = s.permission === "edit" ? "Make read-only" : "Allow writing";
+            return `<span class="chip">${avatar(p, "sm")}${esc(p.name)} • ${role} <button class="btn btn-sm" type="button" onclick="changeSharePermission('${s.id}','${nextPermission}')">${nextLabel}</button> <button class="btn btn-sm" type="button" style="color:#dc2626" onclick="removeShareConfirm('${s.id}')" aria-label="Remove ${esc(p.name)} access">×</button></span>`;
           }).join("")}</div>`
         : `<div class="muted">Not shared with anyone yet.</div>`);
   }
@@ -1699,10 +1734,12 @@
     if (!box) return;
     if (state.share.userId) {
       const p = profileOf(state.share.userId);
-      box.innerHTML = `<span class="chip">${avatar(p, "sm")}${esc(p.name)} — view only</span> <button class="btn btn-sm" onclick="clearSharePick()">Clear</button>`;
+      const mode = $("#sharePermission") && $("#sharePermission").value === "edit" ? "can write and edit" : "read only";
+      box.innerHTML = `<span class="chip">${avatar(p, "sm")}${esc(p.name)} — ${mode}</span> <button class="btn btn-sm" onclick="clearSharePick()">Clear</button>`;
     } else if (state.share.groupId) {
       const g = S.data.groups.find(x => x.id === state.share.groupId);
-      box.innerHTML = `<span class="chip">👥 ${esc(g ? g.name : "Group")} — view only for all members</span> <button class="btn btn-sm" onclick="clearSharePick()">Clear</button>`;
+      const mode = $("#sharePermission") && $("#sharePermission").value === "edit" ? "writing access" : "read-only access";
+      box.innerHTML = `<span class="chip">👥 ${esc(g ? g.name : "Group")} — ${mode} for all members</span> <button class="btn btn-sm" onclick="clearSharePick()">Clear</button>`;
     } else {
       box.innerHTML = `<span class="small muted">Pick a person or a group below.</span>`;
     }
@@ -1723,17 +1760,18 @@
     if (!canEdit(reg)) { toast("Only the creator can share this register"); return; }
     const userId = state.share.userId;
     const groupId = state.share.groupId || ($("#shareGroupSelect") ? $("#shareGroupSelect").value : "");
+    const permission = $("#sharePermission") && $("#sharePermission").value === "edit" ? "edit" : "view";
     if (!userId && !groupId) { toast("Pick a person or a group first"); return; }
     state.busy = true;
     try {
       if (userId) {
-        const r = await S.shareWithUser(regId, userId);
-        toast(r.already ? `Already shared with ${r.name}` : `Shared with ${r.name} — view only ✓`);
+        const r = await S.shareWithUser(regId, userId, permission);
+        toast(r.already ? `Already shared with ${r.name} with ${permission === "edit" ? "writing" : "read-only"} access` : `${r.changed ? "Updated" : "Shared"} with ${r.name} — ${permission === "edit" ? "can write and edit" : "read only"} ✓`);
         state.share.userId = null;
         const input = $("#shareUserInput"); if (input) input.value = "";
       } else {
-        const r = await S.shareWithGroup(regId, groupId);
-        toast(r.already ? `Already shared with ${r.name}` : `Shared to ${r.name} — ${r.added} staff get view-only access ✓`);
+        const r = await S.shareWithGroup(regId, groupId, permission);
+        toast(r.already ? `Already shared with ${r.name} with ${permission === "edit" ? "writing" : "read-only"} access` : `Shared to ${r.name} — ${r.added} new members, ${r.updated || 0} updated; ${permission === "edit" ? "writing" : "read-only"} access ✓`);
         state.share.groupId = "";
         const g = $("#shareGroupSelect"); if (g) g.value = "";
       }
@@ -1745,6 +1783,14 @@
     } finally {
       state.busy = false;
     }
+  }
+  async function changeSharePermission(shareId, permission) {
+    try {
+      await S.changeSharePermission(shareId, permission);
+      toast(permission === "edit" ? "Writing access granted ✓" : "Access changed to read-only ✓");
+      refreshShareModal();
+      renderAll();
+    } catch (e) { toast(e.message || "Could not change access"); }
   }
   async function removeShareConfirm(shareId) {
     const s = S.data.shares.find(x => x.id === shareId);
@@ -2061,7 +2107,7 @@
         <div class="section-title" style="text-align:center;margin-top:6px">You're invited to ${esc(info.groupName || "a group")}</div>
         <div class="small muted" style="text-align:center">${esc(info.fromName || "A colleague")} invited you · ${info.memberCount || 0} member(s)</div>
         ${String(info.status) !== "pending" ? `<div class="badge badge-gray mt8" style="display:block;text-align:center">This invite was already ${esc(info.status)}</div>` : ""}
-        <div class="small muted mt12">Joining lets you read every register shared with this group (view-only — only the creator can edit).</div>
+        <div class="small muted mt12">Joining gives access to registers shared with this group; the owner chooses read-only or writing access for each.</div>
       </div>
       <div class="row mt12">
         <button class="btn btn-primary btn-block" onclick="joinGroup('${esc(info.code)}')">Join group</button>
@@ -2714,7 +2760,7 @@
     setView, openCreateModal, closeCreateModal, createRegister,
     openRegister, changePage, gotoPageInput, addLine, toggleDone, editEntry, deleteEntry, deleteRegister,
     handleInsideSearch, jumpToSuggestion, backToLibrary,
-    openShareModal, closeShareModal, handleShareUserInput, pickShareUser, clearSharePick, doShare, removeShareConfirm,
+    openShareModal, closeShareModal, handleShareUserInput, pickShareUser, clearSharePick, doShare, changeSharePermission, removeShareConfirm,
     openShareModalForUser, openShareToGroupModal,
     handlePeopleSearch, selectPerson, askFriend: askFriend, sendFriendRequest: askFriend, respondFriend,
     openGroupModal, closeGroupModal, createGroup, openGroup, closeGroup, sendGroupMsg,

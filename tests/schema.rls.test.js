@@ -1,6 +1,6 @@
 // Runs the REAL supabase/migrations.sql against embedded PostgreSQL (PGlite)
 // and simulates signed-in users, to prove Row Level Security enforces
-// "only the creator can edit; shared people can only read".
+// read-only versus explicit writer shares at the database layer.
 //
 // Run: npm test
 const { test } = require("node:test");
@@ -100,7 +100,7 @@ test("profiles are created automatically from Google metadata", async () => {
   await db.close();
 });
 
-test("ONLY the creator can write; shared people can read but never edit (the core story)", async () => {
+test("owner and explicitly granted writers can write; read-only shares cannot (core permissions)", async () => {
   const db = await makeDb();
   await superuser(db);
   await db.exec(`
@@ -163,6 +163,17 @@ test("ONLY the creator can write; shared people can read but never edit (the cor
   assert.equal(r.affectedRows, 0, "viewer cannot rename someone else's register (0 rows touched)");
   r = await db.query(`select name from public.rb_registers where id = 'reg1'`);
   assert.equal(r.rows[0].name, "Medicine Checklist", "register name unchanged");
+
+  // Owner explicitly upgrades the share to edit; that permission is honoured
+  // by the database (not merely by visible UI controls).
+  await as(db, GOLDFISH);
+  await db.query(`update public.rb_shares set permission = 'edit' where id = 's1'`);
+  await as(db, SILVERFISH);
+  await db.query(`insert into public.rb_entries (id, register_id, text, seq) values ('e5','reg1','Writer added this',4)`);
+  r = await db.query(`update public.rb_entries set text = 'Writer edited this' where id = 'e5'`);
+  assert.equal(r.affectedRows, 1, "explicit writer UPDATE works");
+  r = await db.query(`delete from public.rb_entries where id = 'e5'`);
+  assert.equal(r.affectedRows, 1, "explicit writer DELETE works");
 
   // --- A third person sees nothing at all ---
   await as(db, PRIYA);
