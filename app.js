@@ -419,8 +419,28 @@
   }
 
   // ---------------------------------------------------------------- views
+  function renderViewData(name) {
+    switch (name) {
+      case "home": renderHome(); break;
+      case "library":
+      case "myRegisters": renderMyRegisters(); renderShared(); break;
+      case "community": renderPeople(); renderGroups(); renderChats(); break;
+      case "settings": renderSettings(); break;
+      case "inbox": renderInbox(); break;
+      case "registerDetail": renderRegisterDetail(); break;
+      case "groups": renderGroups(); break;
+      case "chats": renderChats(); break;
+      case "qbookEditor":
+      case "qbookAnswer":
+      case "qbookResults": renderQuestionBooks(); refreshQuestionBookScreens(); break;
+      default: break;
+    }
+  }
   function setView(name) {
-    state.view = name;
+    // Background refresh updates the store without touching the accessibility
+    // tree. Refresh the destination only after the user explicitly navigates.
+    state.view = name === "myRegisters" ? "library" : name;
+    renderViewData(state.view);
     showView();
     renderTopbar();
     toggleSidebar(false);
@@ -949,7 +969,7 @@
         ${editable ? `
         <div class="add-line">
           <label class="sr-only" for="newLineText">Write a line</label>
-          <textarea id="newLineText" class="add-line-main" rows="2" placeholder="Write a line…" onfocus="unlockLineAudio()" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();addLine('${reg.id}')}"></textarea>
+          <textarea id="newLineText" class="add-line-main" rows="2" placeholder="Write a line…" enterkeyhint="done" onfocus="unlockLineAudio()" onkeydown="handleLineEditorKeydown(event, '${reg.id}')"></textarea>
           ${reg.type === "Bill Book" ? `<input id="newLineQty" type="number" min="0" step="1" placeholder="Qty" aria-label="Quantity"><input id="newLineAmt" type="number" min="0" step="0.01" placeholder="₹ Amount" aria-label="Amount in rupees">` : ""}
           <div class="add-line-foot">
             <button type="button" class="link-btn" id="lineDateToggle" onclick="toggleLineDate()" aria-expanded="false" aria-controls="lineDateWrap">Use a different date?</button>
@@ -1523,6 +1543,16 @@
     if (v !== previous) playLineBell(true);
   }
 
+  function handleLineEditorKeydown(event, regId) {
+    if (!event) return;
+    const isEnter = event.key === "Enter" || event.keyCode === 13 || event.which === 13;
+    if (!isEnter || event.shiftKey || event.isComposing) return;
+    // Enter is the explicit save gesture. Shift+Enter remains available for
+    // multi-line text; never auto-save mid-composition or on a timer.
+    event.preventDefault();
+    if (!state.busy) addLine(regId);
+  }
+
   async function addLine(regId) {
     if (state.busy) return;
     const reg = regById(regId);
@@ -1544,7 +1574,7 @@
     state.busy = true;
     try {
       await S.addEntry(regId, { date, text, qty, amount });
-      const after = before + 1;
+      const after = S.entriesOf(regId).length;
       const pageBefore = Math.max(1, Math.ceil(before / LINES_PER_PAGE));
       const pageAfter = Math.ceil(after / LINES_PER_PAGE);
       state.reg.page = pageAfter;
@@ -2647,19 +2677,13 @@
   function autoRefreshTick() {
     if (S.isDemo() || document.hidden || autoRefreshInFlight || state.busy) return;
     if (document.querySelector(".modal.open")) return;
-    // A full render replaces the accessibility tree and can drop TalkBack's
-    // virtual cursor even when DOM focus is on body. Only refresh while the
-    // app is genuinely idle; never replace a focused/interactive subtree.
-    const active = document.activeElement;
-    if (active && active !== document.body && active !== document.documentElement) return;
+    // TalkBack's virtual cursor is not reflected by document.activeElement.
+    // Therefore a background refresh must never replace the accessibility tree.
+    // Refresh data in the store only; the current screen is rendered on the
+    // next user navigation or explicit Refresh action. This keeps reading
+    // position stable even when DOM focus remains on body.
     autoRefreshInFlight = true;
-    S.refresh().then(() => {
-      if (!document.hidden && !document.querySelector(".modal.open") &&
-          (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)) {
-        renderAll();
-      }
-      checkRingingCalls();
-    }).catch(() => {}).finally(() => { autoRefreshInFlight = false; });
+    S.refresh().catch(() => {}).finally(() => { autoRefreshInFlight = false; });
   }
   function startAutoRefresh() {
     clearInterval(state.timer);
@@ -2770,7 +2794,7 @@
   // ---------------------------------------------------------------- expose
   Object.assign(window, {
     setView, openCreateModal, closeCreateModal, createRegister,
-    openRegister, changePage, gotoPageInput, addLine, toggleDone, editEntry, deleteEntry, deleteRegister,
+    openRegister, changePage, gotoPageInput, addLine, handleLineEditorKeydown, toggleDone, editEntry, deleteEntry, deleteRegister,
     handleInsideSearch, jumpToSuggestion, backToLibrary,
     openShareModal, closeShareModal, handleShareUserInput, pickShareUser, clearSharePick, doShare, changeSharePermission, removeShareConfirm,
     openShareModalForUser, openShareToGroupModal,
@@ -2795,7 +2819,7 @@
   });
 
   // used by push.js to make the in-app banner open the right notification
-  window.RBApp = { openNotification, openInbox };
+  window.RBApp = { openNotification, openInbox, autoRefreshTick };
 
   // small aliases used by inline handlers in older docs
   window.confirmDemoReset = function () {
