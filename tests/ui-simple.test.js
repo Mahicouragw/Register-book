@@ -193,6 +193,56 @@ test("writing a line: no date box on screen, date is saved automatically", async
   dom.window.close();
 });
 
+test("automatic cloud refresh updates data without replacing the current view", async () => {
+  const { dom, w, doc } = loadApp();
+  await w.__RB.boot();
+  w.enterDemo("goldfish");
+
+  let refreshes = 0;
+  let finishRefresh;
+  w.RBStore.isDemo = () => false;
+  w.RBStore.refresh = () => {
+    refreshes++;
+    return new Promise(resolve => { finishRefresh = resolve; });
+  };
+  const homeChild = doc.getElementById("view-home").firstElementChild;
+  assert.ok(homeChild, "home view is rendered before background refresh");
+
+  const first = w.RBApp.autoRefreshTick();
+  const second = w.RBApp.autoRefreshTick();
+  assert.equal(refreshes, 1, "only one background refresh is in flight");
+  finishRefresh();
+  await Promise.all([first, second]);
+  assert.strictEqual(doc.getElementById("view-home").firstElementChild, homeChild,
+    "background refresh leaves current view nodes in place for TalkBack reading position");
+  dom.window.close();
+});
+
+test("Enter saves a line and Shift+Enter keeps editing the current line", async () => {
+  const { dom, w, doc } = loadApp();
+  await w.__RB.boot();
+  w.enterDemo("goldfish");
+  w.openCreateModal();
+  doc.getElementById("newRegName").value = "Enter saves";
+  await w.createRegister();
+  const regId = w.__RB.state.reg.id;
+  const box = doc.getElementById("newLineText");
+  box.value = "The submitted single line";
+  const submit = new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  box.dispatchEvent(submit);
+  assert.equal(submit.defaultPrevented, true, "Enter does not insert a newline; it is the save gesture");
+  await tick(30);
+  assert.equal(w.__RB.store.entriesOf(regId).length, 1, "the line is saved without an add button");
+  assert.equal(w.__RB.store.entriesOf(regId)[0].text, "The submitted single line");
+
+  box.value = "Still composing";
+  const paragraph = new w.KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true });
+  box.dispatchEvent(paragraph);
+  assert.equal(paragraph.defaultPrevented, false, "Shift+Enter remains an ordinary paragraph break");
+  assert.equal(w.__RB.store.entriesOf(regId).length, 1, "partial composition is not auto-saved");
+  dom.window.close();
+});
+
 test("15 lines per page still shifts to the next page automatically", async () => {
   const { dom, w, doc } = loadApp();
   await w.__RB.boot();
@@ -205,7 +255,14 @@ test("15 lines per page still shifts to the next page automatically", async () =
     doc.getElementById("newLineText").value = "Line " + i;
     await w.addLine(regId);
   }
-  assert.match(doc.querySelector(".page-info").textContent, /Page 2 of 2/, "the 16th line moved to page 2");
+  assert.match(doc.querySelector(".page-info").textContent, /Page 2 of 2/, "the 16th saved line moved to page 2");
+  assert.equal(w.__RB.store.entriesOf(regId).length, 16, "each Enter persists exactly one sequential entry");
+  assert.match(doc.querySelector(".paper-body .line .line-text").textContent, /Line 16/,
+    "the new page starts with line 16 after line 15 fills page one");
+  w.changePage(-1);
+  assert.match(doc.querySelector(".page-info").textContent, /Page 1 of 2/);
+  assert.match(doc.querySelector(".paper-body .line:last-child .line-text").textContent, /Line 15/,
+    "page one ends with its fifteenth entry");
   dom.window.close();
 });
 
