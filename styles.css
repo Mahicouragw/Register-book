@@ -154,6 +154,10 @@ code{background:#f3f4f6;padding:1px 6px;border-radius:4px;font-size:12px;word-br
 .badge-gray{background:#f3f4f6;color:#374151}
 .badge-red{background:#fef2f2;color:#991b1b;border-color:#fecaca}
 .list{display:flex;flex-direction:column}
+.today-activity-row{width:100%;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;color:var(--ink);background:var(--card);border:0;border-bottom:1px solid #f3f4f6;cursor:pointer}
+.today-activity-row:hover{background:#f9fafb}
+.today-activity-row:last-child{border-bottom:0}
+.today-activity-date{display:block;margin-top:3px}
 .list-item{padding:12px 16px;display:flex;align-items:center;gap:12px;border-bottom:1px solid #f3f4f6;cursor:pointer}
 .list-item:hover{background:#f9fafb}
 .list-item:last-child{border-bottom:0}
