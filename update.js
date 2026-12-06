@@ -855,7 +855,10 @@
       // so by here we know the outcome. If the user cancelled, the native side
       // has already deleted the file; this also covers a completed install and
       // makes the reclaimed space visible.
-      if (state.status !== "installing") {
+      // Keep the cached APK while Android's installer is open or while an
+      // install-permission detour is pending. In particular, closing the
+      // obscured update panel must never delete the FileProvider source file.
+      if (state.status !== "installing" && !state.pendingInstallPermission) {
         await cleanupFiles(true);
         state.status = "available";
       }
@@ -891,10 +894,17 @@
   }
 
   async function install(p, path) {
+    // Mark this synchronously before handing the path to Android. The update
+    // panel remains behind the system installer, and its close handler must
+    // know not to remove the APK while the installer may still be reading it.
+    state.status = "installing";
+    emit();
+    renderPanel();
     try {
       const res = await p.installApk({ path });
       if (res && res.needsPermission) {
         state.pendingInstallPermission = true;
+        state.status = "ready";
         state.message = "Allow installing from this app, then tap Install.";
         if (typeof p.openInstallSettings === "function") await p.openInstallSettings();
         renderPanel();
@@ -923,6 +933,7 @@
     } catch (e) {
       if (isPermissionError(e)) {
         state.pendingInstallPermission = true;
+        state.status = "ready";
         state.message = "Allow installing from this app, then tap Install.";
         try { await p.openInstallSettings(); } catch (_e) {}
       } else {
