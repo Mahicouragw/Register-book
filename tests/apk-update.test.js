@@ -190,10 +190,11 @@ test("the manifest declares everything the installer needs", () => {
   assert.match(manifest, /@xml\/file_paths/);
 });
 
-test("file_paths.xml exposes the update cache folder", () => {
+test("file_paths.xml exposes the durable private APK folder", () => {
   const paths = read("android/app/src/main/res/xml/file_paths.xml");
-  // the plugin downloads to the private cacheDir/updates/update.apk
-  assert.match(paths, /<cache-path[^>]*name="apk_updates"[^>]*path="updates\/"/);
+  // APK installer source lives in filesDir, outside Android's reclaimable cache.
+  assert.match(paths, /<files-path[^>]*name="apk_updates"[^>]*path="updates-apk\/"/);
+  assert.match(paths, /<cache-path[^>]*name="legacy_apk_updates"[^>]*path="updates\/"/);
   // the pre-existing image paths must not be dropped
   assert.match(paths, /name="my_cache_images"/);
 });
@@ -229,6 +230,7 @@ test("the installer intent is configured correctly for Android 7+", () => {
   assert.match(java, /FileProvider\.getUriForFile/);
   assert.match(java, /application\/vnd\.android\.package-archive/);
   assert.match(java, /FLAG_GRANT_READ_URI_PERMISSION/);
+  assert.match(java, /ClipData\.newRawUri/);
   assert.match(java, /FLAG_ACTIVITY_NEW_TASK/);
   assert.match(java, /Intent\.ACTION_VIEW/);
   // Android 8.0+ needs the per-app allow, so it must be checked, not assumed
@@ -242,7 +244,8 @@ test("the plugin uses one fixed private APK path and rejects truncated downloads
   const java = read("android/app/src/main/java/com/registerbook/community/ApkUpdaterPlugin.java");
   const store = read("android/app/src/main/java/com/registerbook/community/UpdateStore.java");
   assert.match(store, /APK_NAME\s*=\s*"update\.apk"/);
-  assert.match(store, /new File\(apkDir\(cacheDir\), APK_NAME\)/);
+  assert.match(store, /new File\(filesDir, APK_ROOT\)/);
+  assert.match(store, /static CleanupResult deleteAllApks\(File cacheDir, File filesDir\)/);
   assert.doesNotMatch(java, /sanitizeFileName|call\.getString\("fileName"\)/);
   assert.match(java, /received != total/);
   assert.match(java, /expectedBytes > 0 && received != expectedBytes/);
@@ -413,9 +416,10 @@ test("native startup, atomic OTA storage, and boot guard are wired before WebVie
   const router = read("android/app/src/main/java/com/registerbook/community/AssetRouter.java");
   assert.ok(main.indexOf("sweepUpdateFiles()") < main.indexOf("super.onCreate("));
   assert.ok(main.indexOf("bridgeBuilder.setRouteProcessor(router)") < main.indexOf("super.onCreate("));
-  assert.match(main, /deleteAllApks\(getCacheDir\(\)\)/);
+  assert.match(main, /deleteStaleApksAtStartup\(this\)/);
+  assert.match(store, /versionCode\(candidate\) > versionCode\(installed\)/);
   assert.match(main, /onPageLoaded/);
-  assert.match(store, /cacheDir\/updates\/update\.apk/);
+  assert.match(store, /files\/updates-apk\/update\.apk/);
   assert.match(store, /bundleNext/);
   assert.match(store, /unzip\(/);
   assert.match(router, /MAX_BOOT_ATTEMPTS/);

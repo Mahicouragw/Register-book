@@ -2,6 +2,7 @@ package com.registerbook.community;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
@@ -44,8 +45,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *      file, never picks a folder, and is never left with a stray APK.
  *   2. Content (OTA) updates (Part 2). Fetch a web bundle and swap it in, so a
  *      fix to the site does not need a new APK. See {@link BundleManager}.
- *   3. Storage hygiene. {@link UpdateStore#deleteAllApks} runs at startup and
- *      after every install attempt, so nothing accumulates.
+ *   3. Storage hygiene. The pending APK is kept in durable private storage
+ *      until the installed version proves it is stale, so an installer session
+ *      is never racing cache eviction or eager cleanup.
  *
  * WHY THE APK IS DELETED SOON — AND THE ONE HONEST LIMITATION
  * -----------------------------------------------------------
@@ -55,10 +57,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * So the file survives exactly until the next moment we can act:
  *
- *   * the installer returns without upgrading (cancelled, or the user just
- *     pressed Back)  -> deleted immediately, in the activity-result callback
- *   * the app is opened again, now running a newer versionCode -> deleted at
- *     startup by MainActivity, which is step 1 of every launch
+ *   * the installer returns without upgrading -> kept for a safe retry; a
+ *     deliberate panel dismissal can remove it after Android has returned
+ *   * the app is opened again -> startup removes it only if it is invalid or
+ *     no newer than the installed package version
  *   * the download is interrupted -> the .part file is deleted in a finally
  *
  * In practice the file lives for one process lifetime and is gone at the next
@@ -167,7 +169,8 @@ public class ApkUpdaterPlugin extends Plugin {
     // ------------------------------------------------------- Part 1: download
 
     /**
-     * Downloads the APK to cache/updates/update.apk.
+     * Downloads the APK to files/updates-apk/update.apk so the OS will not
+     * reclaim the installer source as disposable cache storage.
      *
      * Always exactly that one file: no name from the network, no counter, no
      * second copy. Progress is emitted as `apkDownloadProgress`
@@ -201,14 +204,14 @@ public class ApkUpdaterPlugin extends Plugin {
         }
 
         final Context ctx = getContext().getApplicationContext();
-        final File cacheDir = ctx.getCacheDir();
-        if (!UpdateStore.ensureApkDir(cacheDir)) {
+        final File filesDir = ctx.getFilesDir();
+        if (!UpdateStore.ensureApkDir(filesDir)) {
             downloading.set(false);
             call.reject("Could not create the download folder on this phone.");
             return;
         }
-        final File target = UpdateStore.apkFile(cacheDir);
-        final File temp = UpdateStore.apkPartFile(cacheDir);
+        final File target = UpdateStore.apkFile(filesDir);
+        final File temp = UpdateStore.apkPartFile(filesDir);
 
         pool.execute(new Runnable() {
             @Override
@@ -359,7 +362,7 @@ public class ApkUpdaterPlugin extends Plugin {
             final Context ctx = getContext();
             String path = call.getString("path", "");
             File apk = (path == null || path.isEmpty())
-                    ? UpdateStore.apkFile(ctx.getCacheDir())
+                    ? UpdateStore.apkFile(ctx.getFilesDir())
                     : new File(path);
 
             if (!apk.exists() || apk.length() <= 0) {
@@ -428,6 +431,9 @@ public class ApkUpdaterPlugin extends Plugin {
             // This is the flag that lets the INSTALLER process read our file.
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            // Some OEM package installers only honor URI grants propagated in
+            // ClipData. Include the same content URI there as well as in data.
+            intent.setClipData(ClipData.newRawUri("RegisterBook update APK", uri));
 
             if (intent.resolveActivity(ctx.getPackageManager()) == null) {
                 deleteFile(apk.getAbsolutePath());
@@ -449,7 +455,7 @@ public class ApkUpdaterPlugin extends Plugin {
         } catch (Exception e) {
             // If the installer could not be launched, no consumer is reading
             // the APK, so remove it immediately instead of leaving cache bloat.
-            UpdateStore.deleteAllApks(getContext().getCacheDir());
+            UpdateStore.deleteAllApks(getContext().getCacheDir(), getContext().getFilesDir());
             call.reject("Could not open the installer: " + describe(e), e);
         }
     }
@@ -460,10 +466,10 @@ public class ApkUpdaterPlugin extends Plugin {
     /**
      * The installer came back.
      *
-     * {@code RESULT_OK} means the package was installed (the process is normally
-     * killed and restarted by then, so this branch is a formality). Anything
-     * else — cancelled, failed, Back pressed — means the update did not happen,
-     * so the APK is useless and goes now.
+     * {@code RESULT_OK} means the package was installed. Other result codes are
+     * not consistent across OEM installer activities, so keep the source file
+     * unless the app can verify that it is stale; this avoids unlinking a URI
+     * that an installer may still be reading.
      */
     @ActivityCallback
     private void onInstallResult(PluginCall call, ActivityResult result) {
@@ -473,12 +479,14 @@ public class ApkUpdaterPlugin extends Plugin {
         boolean ok = result != null && result.getResultCode() == Activity.RESULT_OK;
         if (ok) {
             // The new APK has replaced ours; nothing here can be read any more.
-            UpdateStore.deleteAllApks(getContext().getCacheDir());
+            UpdateStore.deleteAllApks(getContext().getCacheDir(), getContext().getFilesDir());
         } else {
-            // Cancelled or failed. Delete immediately rather than waiting for
-            // the next launch, so a user who changed their mind is not left
-            // with a 4.7 MB file they never asked to keep.
-            deleteFile(path);
+            // Installer results are inconsistent across OEMs: some return
+            // RESULT_CANCELED while still leaving their own parse/error UI in
+            // front. Do not unlink the content URI source here. Keep the APK
+            // for an explicit retry or user dismissal; startup removes it only
+            // after confirming it is stale or invalid.
+            Log.w(TAG, "Installer returned without success; preserving APK for retry: " + path);
         }
 
         if (call != null) {
@@ -501,12 +509,12 @@ public class ApkUpdaterPlugin extends Plugin {
     @PluginMethod
     public void cleanup(PluginCall call) {
         try {
-            UpdateStore.CleanupResult result = UpdateStore.deleteAllApks(getContext().getCacheDir());
+            UpdateStore.CleanupResult result = UpdateStore.deleteAllApks(getContext().getCacheDir(), getContext().getFilesDir());
             JSObject out = new JSObject();
             out.put("files", result.files);
             out.put("bytes", result.bytes);
             // Everything this subsystem holds, apk and bundle scratch included.
-            out.put("totalBytes", UpdateStore.totalBytes(getContext().getCacheDir()));
+            out.put("totalBytes", UpdateStore.totalBytes(getContext().getCacheDir(), getContext().getFilesDir()));
             call.resolve(out);
         } catch (Exception e) {
             call.reject("Could not clear the update files: " + describe(e), e);
@@ -519,10 +527,10 @@ public class ApkUpdaterPlugin extends Plugin {
         try {
             File cacheDir = getContext().getCacheDir();
             JSObject out = new JSObject();
-            File apk = UpdateStore.apkFile(cacheDir);
+            File apk = UpdateStore.apkFile(getContext().getFilesDir());
             out.put("apkBytes", apk.exists() ? apk.length() : 0);
             out.put("apkExists", apk.exists());
-            out.put("totalBytes", UpdateStore.totalBytes(cacheDir));
+            out.put("totalBytes", UpdateStore.totalBytes(cacheDir, getContext().getFilesDir()));
             out.put("clean", !apk.exists());
             call.resolve(out);
         } catch (Exception e) {
