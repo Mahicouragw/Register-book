@@ -61,6 +61,7 @@ public class MainActivity extends BridgeActivity {
         // Register the app's own plugins BEFORE the bridge is created, so the
         // JavaScript side can call Capacitor.Plugins.ApkUpdater immediately.
         registerPlugin(ApkUpdaterPlugin.class);
+        registerPlugin(MediaPermissionsPlugin.class);
 
         // ---- 1. reclaim APK storage and activate queued OTA content --------
         sweepUpdateFiles();
