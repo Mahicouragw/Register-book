@@ -80,6 +80,14 @@ test("Home: greeting with today's date, 'New for you', and one big create button
   const monthName = new Date().toLocaleDateString("en-US", { month: "long" });
   assert.match(doc.getElementById("todayPreview").textContent, new RegExp(monthName), "today's date is shown");
   assert.match(home.textContent, /New for you/, "there is a 'New for you' area");
+  assert.match(home.textContent, /Today's activity/, "Home shows the daily handover snapshot");
+  const todayBook = w.RBStore.myRegisters()[0];
+  const countBefore = Number(doc.querySelector(".today-activity-card .card-head .badge").textContent.match(/\d+/)[0]);
+  await w.RBStore.addEntry(todayBook.id, { text: "Shift handover note", date: todayIso() });
+  w.setView("home");
+  const countAfter = Number(doc.querySelector(".today-activity-card .card-head .badge").textContent.match(/\d+/)[0]);
+  assert.equal(countAfter, countBefore + 1, "today's entry count updates");
+  assert.ok(home.textContent.includes(todayBook.name), "the active book appears in the snapshot");
 
   const createButtons = [...home.querySelectorAll("button")].filter(b => /Create a register book/i.test(b.textContent));
   assert.equal(createButtons.length, 1, "exactly one create button on Home");

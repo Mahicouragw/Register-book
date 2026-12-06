@@ -550,6 +550,21 @@
     const invites = S.incomingInvites ? S.incomingInvites() : [];
     const newCount = unread.length + invites.length;
     const now = new Date();
+    // A small daily handover snapshot: count only books this user can access,
+    // and let staff jump directly to a book with entries dated today.
+    const todayKey = todayIso();
+    const todayByRegister = new Map();
+    S.data.entries.forEach(entry => {
+      if (entry.date !== todayKey) return;
+      const reg = regById(entry.registerId);
+      if (!reg || !canView(reg)) return;
+      todayByRegister.set(reg.id, (todayByRegister.get(reg.id) || 0) + 1);
+    });
+    const todayRows = [...todayByRegister.entries()]
+      .map(([id, count]) => ({ reg: regById(id), count }))
+      .filter(row => row.reg)
+      .sort((a, b) => b.count - a.count || a.reg.name.localeCompare(b.reg.name));
+    const todayTotal = todayRows.reduce((sum, row) => sum + row.count, 0);
 
     c.innerHTML = `
       ${setupBanner()}
@@ -559,6 +574,20 @@
         <div class="hero-hi">Hello, ${esc(me.name)} 👋</div>
         <div class="hero-sub">Write a line and today's date is saved for you automatically.</div>
         <button class="btn btn-primary btn-xl btn-block" onclick="openCreateModal()">＋ Create a register book</button>
+      </div>
+
+      <div class="card mt12 today-activity-card">
+        <div class="card-head">
+          <h3>Today's activity</h3>
+          <span class="badge ${todayTotal ? "badge-green" : "badge-gray"}">${todayTotal} line${todayTotal === 1 ? "" : "s"}</span>
+          ${todayRows.length ? `<span class="small muted">across ${todayRows.length} book${todayRows.length === 1 ? "" : "s"}</span>` : ""}
+        </div>
+        ${todayRows.length ? `<div class="list">${todayRows.slice(0, 4).map(({ reg, count }) => `
+          <button class="today-activity-row" type="button" onclick="openRegister('${esc(reg.id)}')" aria-label="Open ${esc(reg.name)}, ${count} line${count === 1 ? "" : "s"} today">
+            <span><b>${esc(reg.name)}</b><span class="small muted today-activity-date">${esc(reg.type)}</span></span>
+            <span class="badge badge-gray">${count} line${count === 1 ? "" : "s"} →</span>
+          </button>`).join("")}</div>${todayRows.length > 4 ? `<div class="card-pad small muted">And ${todayRows.length - 4} more book${todayRows.length - 4 === 1 ? "" : "s"} with activity today.</div>` : ""}`
+          : `<div class="card-pad small muted">No lines in your accessible books yet today. When you or your team add entries, they’ll appear here for a quick handover check.</div>`}
       </div>
 
       ${newCount ? `
