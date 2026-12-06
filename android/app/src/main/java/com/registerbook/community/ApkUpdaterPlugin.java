@@ -224,8 +224,15 @@ public class ApkUpdaterPlugin extends Plugin {
 
                     conn = openFollowingRedirects(url);
                     int status = conn.getResponseCode();
-                    if (status != HttpURLConnection.HTTP_OK && status != HttpURLConnection.HTTP_PARTIAL) {
-                        call.reject("The update server answered HTTP " + status + " instead of sending the file.");
+                    // This request never sends a Range header, so HTTP 206 is
+                    // not a valid complete APK response. Accepting it can save
+                    // only a slice of the release asset and hand Android an
+                    // unparseable package. Refuse it; the user can retry from a
+                    // fresh full-file request.
+                    if (status != HttpURLConnection.HTTP_OK) {
+                        call.reject(status == HttpURLConnection.HTTP_PARTIAL
+                                ? "The update server sent only part of the APK. Please retry the download."
+                                : "The update server answered HTTP " + status + " instead of sending the file.");
                         return;
                     }
                     final long responseLength = contentLength(conn);
@@ -659,6 +666,13 @@ public class ApkUpdaterPlugin extends Plugin {
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setRequestMethod("GET");
+            // Do not let a stale intermediary response for the mutable
+            // apk-latest URL supply an old/partial body. Every update must be
+            // fetched as a fresh complete object and then match the manifest's
+            // size and SHA-256 before it can reach the installer.
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Cache-Control", "no-cache, no-store, max-age=0");
+            conn.setRequestProperty("Pragma", "no-cache");
             // GitHub Releases reject requests with no User-Agent.
             conn.setRequestProperty("User-Agent", "RegisterBook-Updater");
             conn.setRequestProperty("Accept", "application/octet-stream");

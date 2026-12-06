@@ -246,6 +246,11 @@ test("the plugin uses one fixed private APK path and rejects truncated downloads
   assert.doesNotMatch(java, /sanitizeFileName|call\.getString\("fileName"\)/);
   assert.match(java, /received != total/);
   assert.match(java, /expectedBytes > 0 && received != expectedBytes/);
+  // A complete-file GET must not accept a partial-content response; avoid
+  // stale cached release redirects and verify the cached APK cannot be reused.
+  assert.match(java, /status != HttpURLConnection\.HTTP_OK/);
+  assert.match(java, /Cache-Control", "no-cache, no-store, max-age=0"/);
+  assert.match(java, /conn\.setUseCaches\(false\)/);
   assert.match(java, /MessageDigest.getInstance\("SHA-256"\)/);
   assert.match(java, /expectedHash.equals\(actualHash\)/);
   assert.match(java, /candidateCode <= installedCode/);

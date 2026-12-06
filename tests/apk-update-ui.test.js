@@ -39,6 +39,8 @@ let installed = { versionName: "1.0.8", versionCode: 8 };
 let permissionGranted = false;
 let downloadProgress = { received: 0, total: -1, percent: -1 };
 let progressListener = null;
+let holdInstall = false;
+let finishInstall = null;
 
 const plugin = {
   async getAppInfo() {
@@ -66,7 +68,12 @@ const plugin = {
   },
   async installApk(opts) {
     calls.push("installApk:" + opts.path);
+    if (holdInstall) return new Promise(resolve => { finishInstall = resolve; });
     return { installed: true, uri: "content://com.registerbook.community.fileprovider/apk_updates/RegisterBook-update.apk" };
+  },
+  async cleanup() {
+    calls.push("cleanup");
+    return { files: 1, bytes: 2000 };
   },
   addListener(event, cb) {
     calls.push("addListener:" + event);
@@ -135,6 +142,20 @@ test("the update flow works end to end against a fake device", async () => {
   check("installer result is reported", /installed/i.test(window.document.getElementById("updateMsg").textContent),
     window.document.getElementById("updateMsg").textContent);
 
+  // 4b. While Android's installer is still open, closing the obscured panel
+  // must not delete the APK that Android may still be reading.
+  calls.length = 0;
+  holdInstall = true;
+  const installPending = window.document.getElementById("updateGo").onclick();
+  for (let i = 0; i < 30 && !finishInstall; i++) await new Promise(r => setTimeout(r, 5));
+  check("status is installing while Android owns the APK", U.state.status === "installing", U.state.status);
+  U.closePanel(true);
+  check("closing panel does not clean the APK while installer is open", !calls.includes("cleanup"), calls.join(","));
+  finishInstall({ installed: true });
+  await installPending;
+  holdInstall = false;
+  check("APK cleanup happens after installer returns", calls.includes("cleanup"), calls.join(","));
+
   // 5. equal version → no panel (the bug the tests caught earlier)
   window.document.getElementById("updatePanel").classList.remove("open");
   manifestBody = { ...manifestBody, version_code: 8, version_name: "1.0.8" };
@@ -179,5 +200,5 @@ test("the update flow works end to end against a fake device", async () => {
   const failed = results.filter(r => !r.pass);
   // Fail the test with every broken expectation listed at once.
   assert.deepEqual(failed, [], "failed checks: " + failed.map(f => f.name + " [" + f.detail + "]").join("; "));
-  assert.equal(results.length, 28, "all flow checks ran");
+  assert.equal(results.length, 31, "all flow checks ran");
 });
