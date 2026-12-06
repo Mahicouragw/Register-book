@@ -122,6 +122,33 @@
     return Math.max(1, Math.ceil(S.entriesOf(regId).length / LINES_PER_PAGE));
   }
   function pageOfEntryIndex(idx) { return Math.floor(idx / LINES_PER_PAGE) + 1; }
+  function pinnedRegisterIds() {
+    if (!S.me) return [];
+    try {
+      const ids = JSON.parse(localStorage.getItem("rb_pinned_registers_" + S.me.id) || "[]");
+      return Array.isArray(ids) ? ids.filter(id => typeof id === "string") : [];
+    } catch (e) { return []; }
+  }
+  function isPinnedRegister(id) { return pinnedRegisterIds().includes(String(id)); }
+  function togglePinnedRegister(id) {
+    const reg = regById(id);
+    if (!reg || !canView(reg) || !S.me) return;
+    let ids = pinnedRegisterIds();
+    if (ids.includes(String(id))) {
+      ids = ids.filter(x => x !== String(id));
+      toast("Removed from Quick access");
+    } else {
+      if (ids.length >= 5) {
+        toast("Quick access is full. Unpin a book first (up to 5). ");
+        return;
+      }
+      ids.push(String(id));
+      toast("Pinned to Quick access ✓");
+    }
+    try { localStorage.setItem("rb_pinned_registers_" + S.me.id, JSON.stringify(ids)); } catch (e) {}
+    renderHome();
+    if (state.view === "registerDetail") renderRegisterDetail();
+  }
 
   // ---------------------------------------------------------------- search
   function monthIndexFromToken(token) {
@@ -565,6 +592,7 @@
       .filter(row => row.reg)
       .sort((a, b) => b.count - a.count || a.reg.name.localeCompare(b.reg.name));
     const todayTotal = todayRows.reduce((sum, row) => sum + row.count, 0);
+    const pinnedRows = pinnedRegisterIds().map(regById).filter(reg => reg && canView(reg)).slice(0, 5);
 
     c.innerHTML = `
       ${setupBanner()}
@@ -574,6 +602,16 @@
         <div class="hero-hi">Hello, ${esc(me.name)} 👋</div>
         <div class="hero-sub">Write a line and today's date is saved for you automatically.</div>
         <button class="btn btn-primary btn-xl btn-block" onclick="openCreateModal()">＋ Create a register book</button>
+      </div>
+
+      <div class="card mt12 quick-access-card">
+        <div class="card-head"><h3>Quick access</h3><span class="badge badge-gray">${pinnedRows.length}/5 pinned</span></div>
+        ${pinnedRows.length ? `<div class="list">${pinnedRows.map(reg => `
+          <button class="today-activity-row" type="button" onclick="openRegister('${esc(reg.id)}')" aria-label="Open pinned book ${esc(reg.name)}">
+            <span><b>⭐ ${esc(reg.name)}</b><span class="small muted today-activity-date">${esc(reg.type)}</span></span>
+            <span class="badge badge-gray">Open →</span>
+          </button>`).join("")}</div>`
+          : `<div class="card-pad small muted">Pin up to five frequently used books. Open a book and tap “Pin to Quick access” to keep it one tap away.</div>`}
       </div>
 
       <div class="card mt12 today-activity-card">
@@ -962,6 +1000,7 @@
             </div>
           </div>
           <div class="paper-tabs">
+            <button class="btn btn-sm" onclick="togglePinnedRegister('${esc(reg.id)}')">${isPinnedRegister(reg.id) ? "★ Pinned" : "☆ Pin to Quick access"}</button>
             ${owns ? `<button class="btn btn-sm" onclick="openShareModal('${reg.id}')">Share</button><button class="btn btn-sm btn-ghost" style="color:#dc2626" onclick="deleteRegister('${reg.id}')">Delete book</button>` : ""}
           </div>
         </div>
@@ -2252,20 +2291,43 @@
     state.call = null;
   }
 
+  async function requestCallPermissions(kind) {
+    const cap = window.Capacitor;
+    if (!cap || typeof cap.isNativePlatform !== "function" || !cap.isNativePlatform()) return;
+    const P = (cap.Plugins && cap.Plugins.MediaPermissions) || (typeof cap.getPlugin === "function" && cap.getPlugin("MediaPermissions"));
+    // Older APKs still get the WebView's regular getUserMedia permission flow.
+    if (!P || typeof P.requestForCall !== "function") return;
+    const result = await P.requestForCall({ video: kind === "video" });
+    if (!result || !result.granted) {
+      const needsCamera = kind === "video" && result && result.microphone;
+      throw new Error(needsCamera
+        ? "Camera permission is needed for video calls. Allow it in Android Settings, then try again."
+        : "Microphone permission is needed for calls. Allow it in Android Settings, then try again.");
+    }
+  }
+
   async function startCall(userId, kind) {
     const p = profileOf(userId);
-    openCallScreen({ name: p.name, avatarHtml: avatar(p), kind: kind || "audio", direction: "out", peerId: userId });
+    const callKind = kind || "audio";
+    openCallScreen({ name: p.name, avatarHtml: avatar(p), kind: callKind, direction: "out", peerId: userId });
     try {
-      await window.RBRtc.call(userId, kind || "audio");
+      await requestCallPermissions(callKind);
+      await window.RBRtc.call(userId, callKind);
     } catch (e) {
       showCallError(e.message || "Could not start the call");
       updateCallScreen("ended");
     }
   }
-  function answerCurrentCall() {
+  async function answerCurrentCall() {
     const id = window.RBRtc.callId;
     if (!id) { showCallError("That call is no longer available."); return; }
-    window.RBRtc.answer(id).catch(e => showCallError(e.message || "Could not answer the call"));
+    try {
+      await requestCallPermissions((state.call && state.call.kind) || "audio");
+      await window.RBRtc.answer(id);
+    } catch (e) {
+      showCallError(e.message || "Could not answer the call");
+      updateCallScreen("ended");
+    }
   }
   async function endCall() {
     clearInterval(callTimer);
@@ -2457,7 +2519,7 @@
     const check = async () => {
       try {
         const session = await window.RBAuth.getSession();
-        if (session && !S.isDemo()) { watchingReturn = false; await loadCloudAndShow(); }
+        if (session && !S.isDemo()) { watchingReturn = false; await completeGoogleSignIn(); }
       } catch (e) { /* keep waiting */ }
     };
     if (app && typeof app.addListener === "function") {
@@ -2744,7 +2806,7 @@
 
     if (window.RBAuth) {
       window.RBAuth.onChange(async (event, session) => {
-        if (event === "SIGNED_IN" && session && !S.isDemo()) { await loadCloudAndShow(); }
+        if (event === "SIGNED_IN" && session && !S.isDemo()) { await completeGoogleSignIn(); }
         if (event === "SIGNED_OUT") { showGate(); }
       });
     }
@@ -2796,6 +2858,43 @@
   }
 
   let loadingCloud = false;
+  let afterSignInPermissionsPromise = null;
+
+  // Request notification permission once after a real Google sign-in, not on
+  // every cold launch. A denial is respected; Settings remains the place to
+  // retry after the user changes their mind in Android.
+  async function requestPostLoginPermissions() {
+    const P = window.RBPush;
+    if (!P || !P.isNative || !P.isNative()) return;
+    if (afterSignInPermissionsPromise) return afterSignInPermissionsPromise;
+    afterSignInPermissionsPromise = (async () => {
+      const key = "rb_notification_prompt_after_login_v1";
+      try { if (localStorage.getItem(key)) return; } catch (e) {}
+      try {
+        if (typeof P.refreshNativeState === "function") await P.refreshNativeState();
+        const current = P.statusText ? P.statusText().state : "default";
+        if (current !== "default") {
+          try { localStorage.setItem(key, "1"); } catch (e) {}
+          return;
+        }
+        // Record before opening the native prompt so an interrupted login
+        // cannot cause repeated permission dialogs on the next resume.
+        try { localStorage.setItem(key, "1"); } catch (e) {}
+        const result = typeof P.enable === "function" ? await P.enable() : null;
+        if (result && !result.ok) toast("Notifications are still off. You can enable them later in Settings.");
+      } catch (e) {
+        // Login remains successful even if the notification prompt is unavailable.
+      }
+    })().finally(() => { afterSignInPermissionsPromise = null; });
+    return afterSignInPermissionsPromise;
+  }
+
+  async function completeGoogleSignIn() {
+    const ok = await loadCloudAndShow();
+    if (ok) await requestPostLoginPermissions();
+    return ok;
+  }
+
   async function loadCloudAndShow() {
     if (loadingCloud) return true;
     loadingCloud = true;
@@ -2823,7 +2922,7 @@
   // ---------------------------------------------------------------- expose
   Object.assign(window, {
     setView, openCreateModal, closeCreateModal, createRegister,
-    openRegister, changePage, gotoPageInput, addLine, handleLineEditorKeydown, toggleDone, editEntry, deleteEntry, deleteRegister,
+    openRegister, changePage, gotoPageInput, addLine, handleLineEditorKeydown, toggleDone, editEntry, deleteEntry, deleteRegister, togglePinnedRegister,
     handleInsideSearch, jumpToSuggestion, backToLibrary,
     openShareModal, closeShareModal, handleShareUserInput, pickShareUser, clearSharePick, doShare, changeSharePermission, removeShareConfirm,
     openShareModalForUser, openShareToGroupModal,
@@ -2888,6 +2987,6 @@
     boot,
     showGateError,
     // used by auth.js when Chrome hands the login back to the app
-    signedIn: async () => { await loadCloudAndShow(); }
+    signedIn: async () => { await completeGoogleSignIn(); }
   };
 })();

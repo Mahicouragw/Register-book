@@ -89,6 +89,17 @@ test("Home: greeting with today's date, 'New for you', and one big create button
   assert.equal(countAfter, countBefore + 1, "today's entry count updates");
   assert.ok(home.textContent.includes(todayBook.name), "the active book appears in the snapshot");
 
+  w.openRegister(todayBook.id);
+  assert.match(doc.getElementById("view-registerDetail").textContent, /Pin to Quick access/);
+  w.togglePinnedRegister(todayBook.id);
+  w.setView("home");
+  assert.match(home.textContent, /Quick access/);
+  assert.ok(home.textContent.includes(todayBook.name), "pinned books are one tap away on Home");
+  w.openRegister(todayBook.id);
+  w.togglePinnedRegister(todayBook.id);
+  w.setView("home");
+  assert.match(home.textContent, /0\/5 pinned/, "unpinning removes the book from Quick access");
+
   const createButtons = [...home.querySelectorAll("button")].filter(b => /Create a register book/i.test(b.textContent));
   assert.equal(createButtons.length, 1, "exactly one create button on Home");
 
