@@ -594,30 +594,6 @@
     }
   }
 
-  /**
-   * The guarantee behind "0 MB wasted": once the app that is running is at
-   * least as new as the file we downloaded, that file is dead weight.
-   *
-   * This covers the case the startup sweep cannot: the installer finished and
-   * relaunched the app within the same session, so no fresh launch happened.
-   */
-  async function dropStaleDownload() {
-    const p = plugin();
-    if (!p || typeof p.getStorageInfo !== "function") return false;
-    try {
-      const info = await p.getStorageInfo();
-      if (!info || !info.apkExists) return false;
-      // Something is sitting in the cache. If we are no longer being offered an
-      // update — i.e. the installed code matches what we downloaded — it is
-      // already installed and can go.
-      if (state.update && isNewer(state.update, state.installed)) return false;
-      await cleanupFiles(true);
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-
   // -------------------------------------------------------------------- panel
 
   function el(tag, className, text) {
@@ -712,7 +688,7 @@
     // The user declined for now. If a download was started and stopped, the
     // file is useless until they tap Update again; deleting it here is what
     // stops a dismissed panel from leaving an APK in the cache for days.
-    if (fromUser && state.status !== "downloading" && state.status !== "installing") {
+    if (fromUser && state.status !== "downloading" && state.status !== "installing" && !state.pendingInstallPermission) {
       cleanupFiles(true);
     }
   }
@@ -858,8 +834,10 @@
       // Keep the cached APK while Android's installer is open or while an
       // install-permission detour is pending. In particular, closing the
       // obscured update panel must never delete the FileProvider source file.
+      // Do not tear down the handed-off file when the installer reports a
+      // failure/cancel. Keep it available for a retry; a deliberate dismissal
+      // can clean it after Android has returned to the app.
       if (state.status !== "installing" && !state.pendingInstallPermission) {
-        await cleanupFiles(true);
         state.status = "available";
       }
     } finally {
@@ -878,7 +856,10 @@
     if (typeof p.canInstallPackages !== "function") return true; // pre-8.0 / no plugin
     try {
       const st = await p.canInstallPackages();
-      if (st && st.canInstall) return true;
+      if (st && st.canInstall) {
+        state.pendingInstallPermission = false;
+        return true;
+      }
       state.pendingInstallPermission = true;
       if (typeof p.openInstallSettings === "function") await p.openInstallSettings();
       return false;
@@ -1026,13 +1007,10 @@
       wireResume();
       // Let the app finish booting before spending bandwidth on a check.
       setTimeout(() => {
-        // Startup housekeeping first: if the previous run left an APK behind
-        // (an install that completed, or a panel the user swiped away), it goes
-        // now rather than sitting in the cache for days.
-        dropStaleDownload()
-          .catch(() => {})
-          .then(() => check({ manual: false }))
-          .catch(() => {});
+        // Native startup cleanup checks the installed version before removing
+        // a pending APK. Do not run a JS-side blanket cleanup here: Android may
+        // have restarted the app while its installer is still consuming it.
+        check({ manual: false }).catch(() => {});
       }, 2500);
     },
 

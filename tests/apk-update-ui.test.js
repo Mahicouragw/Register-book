@@ -41,6 +41,7 @@ let downloadProgress = { received: 0, total: -1, percent: -1 };
 let progressListener = null;
 let holdInstall = false;
 let finishInstall = null;
+let installResult = { installed: true, uri: "content://com.registerbook.community.fileprovider/apk_updates/update.apk" };
 
 const plugin = {
   async getAppInfo() {
@@ -64,12 +65,12 @@ const plugin = {
     if (downloadProgress.total < 0) {
       downloadProgress = { received: 2000, total: 2000, percent: 100 };
     }
-    return { path: "/data/user/0/com.registerbook.community/cache/updates/update.apk", bytes: 2000, fileName: "update.apk" };
+    return { path: "/data/user/0/com.registerbook.community/files/updates-apk/update.apk", bytes: 2000, fileName: "update.apk" };
   },
   async installApk(opts) {
     calls.push("installApk:" + opts.path);
     if (holdInstall) return new Promise(resolve => { finishInstall = resolve; });
-    return { installed: true, uri: "content://com.registerbook.community.fileprovider/apk_updates/RegisterBook-update.apk" };
+    return { ...installResult };
   },
   async cleanup() {
     calls.push("cleanup");
@@ -137,7 +138,7 @@ test("the update flow works end to end against a fake device", async () => {
   await new Promise(r => setTimeout(r, 80));
   check("downloads after permission", calls.some(c => c.startsWith("downloadApk:")), calls.join(","));
   check("hands the file to the installer", calls.some(c => c.startsWith("installApk:")), calls.join(","));
-  check("installer path is the downloaded file", calls.some(c => c.includes("/cache/updates/update.apk")));
+  check("installer path is the downloaded file", calls.some(c => c.includes("/files/updates-apk/update.apk")));
   check("progress reached 100%", U.state.progress.percent === 100, JSON.stringify(U.state.progress));
   check("installer result is reported", /installed/i.test(window.document.getElementById("updateMsg").textContent),
     window.document.getElementById("updateMsg").textContent);
@@ -155,6 +156,17 @@ test("the update flow works end to end against a fake device", async () => {
   await installPending;
   holdInstall = false;
   check("APK cleanup happens after installer returns", calls.includes("cleanup"), calls.join(","));
+
+  // 4c. An OEM cancellation/error result must not eagerly unlink the APK;
+  // keep it until the user dismisses the update prompt or retries.
+  installResult = { cancelled: true, installed: false };
+  calls.length = 0;
+  await window.document.getElementById("updateGo").onclick();
+  check("failed installer keeps APK for retry", !calls.includes("cleanup"), calls.join(","));
+  check("failed installer returns to available state", U.state.status === "available", U.state.status);
+  U.closePanel(true);
+  check("explicit dismissal cleans up after installer returned", calls.includes("cleanup"), calls.join(","));
+  installResult = { installed: true };
 
   // 5. equal version → no panel (the bug the tests caught earlier)
   window.document.getElementById("updatePanel").classList.remove("open");
@@ -200,5 +212,5 @@ test("the update flow works end to end against a fake device", async () => {
   const failed = results.filter(r => !r.pass);
   // Fail the test with every broken expectation listed at once.
   assert.deepEqual(failed, [], "failed checks: " + failed.map(f => f.name + " [" + f.detail + "]").join("; "));
-  assert.equal(results.length, 31, "all flow checks ran");
+  assert.equal(results.length, 34, "all flow checks ran");
 });

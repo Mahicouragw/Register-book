@@ -30,9 +30,9 @@ import com.getcapacitor.WebViewListener;
  *   4. super.onCreate                                    (WebView starts)
  *   5. create the notification channel                   (needs no WebView)
  *
- * Step 1 is the "0 MB wasted" guarantee: it runs on every launch, before
- * anything else, so an APK left over from an interrupted install is gone before
- * the user can notice it.
+     * Step 1 removes stale APKs on every launch, but preserves a valid APK whose
+     * version is still newer than the installed app because Android may still be
+     * consuming it in an installer session.
  */
 public class MainActivity extends BridgeActivity {
 
@@ -99,7 +99,7 @@ public class MainActivity extends BridgeActivity {
      * taps Update).
      *
      * What goes:
-     *   - every .apk / .apk.part under cache/updates/apk and the old cache/apk
+         *   - every .apk / .apk.part under files/updates-apk and legacy cache locations
      * Bundle activation and its scratch cleanup run separately, after this APK
      * sweep and before the WebView is created.
      *
@@ -108,7 +108,7 @@ public class MainActivity extends BridgeActivity {
      */
     private void sweepUpdateFiles() {
         try {
-            UpdateStore.CleanupResult apks = UpdateStore.deleteAllApks(getCacheDir());
+            UpdateStore.CleanupResult apks = UpdateStore.deleteStaleApksAtStartup(this);
             if (apks.files > 0) {
                 Log.i(TAG, "Cleared " + apks.files + " leftover update file(s), "
                         + (apks.bytes / 1024) + " KB reclaimed");

@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- APK is private at cacheDir/updates/update.apk; only update files are exposed. -->
-    <cache-path name="apk_updates" path="updates/" />
+    <!-- Pending APK is kept in durable private files storage until Android finishes installing it. -->
+    <files-path name="apk_updates" path="updates-apk/" />
+    <!-- Legacy cache location remains readable so older pending installs can be cleaned up. -->
+    <cache-path name="legacy_apk_updates" path="updates/" />
     <cache-path name="my_cache_images" path="." />
     <external-path name="my_images" path="." />
 </paths>

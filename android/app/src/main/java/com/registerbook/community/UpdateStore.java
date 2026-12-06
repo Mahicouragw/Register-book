@@ -1,5 +1,10 @@
 package com.registerbook.community;
 
+import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.os.Build;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -22,10 +27,10 @@ import java.util.zip.ZipInputStream;
  * by writing a path in the wrong place. Nothing else in the app constructs an
  * update path; everything goes through here.
  *
- * The two update kinds live in two sibling directories under the app's private
- * cache, which Android may reclaim on its own if it ever needs the space:
+ * The APK is in durable private files storage so Android cannot reclaim it
+ * mid-install. OTA content remains in cache storage because it is replaceable:
  *
- *   cache/updates/update.apk            the pending APK        (Part 1)
+ *   files/updates-apk/update.apk        the pending APK        (Part 1)
  *   cache/updates/bundle/current/       the live web bundle   (Part 2)
  *   cache/updates/bundle/next/          a bundle being staged
  *   cache/updates/bundle/download.zip   the transfer in flight
@@ -47,6 +52,7 @@ final class UpdateStore {
     static final String APK_NAME = "update.apk";
 
     private static final String ROOT = "updates";
+    private static final String APK_ROOT = "updates-apk";
     private static final String BUNDLE_DIR = "bundle";
     private static final String BUNDLE_CURRENT = "current";
     private static final String BUNDLE_NEXT = "next";
@@ -61,14 +67,15 @@ final class UpdateStore {
         return new File(cacheDir, ROOT);
     }
 
-    static File apkDir(File cacheDir) {
-        // The required fixed location: cacheDir/updates/update.apk
-        return updatesRoot(cacheDir);
+    static File apkDir(File filesDir) {
+        // Keep the installer source in durable private storage, not cacheDir:
+        // Android is allowed to reclaim cache files under storage pressure.
+        return new File(filesDir, APK_ROOT);
     }
 
     /** The one and only place the pending APK lives. */
-    static File apkFile(File cacheDir) {
-        return new File(apkDir(cacheDir), APK_NAME);
+    static File apkFile(File filesDir) {
+        return new File(apkDir(filesDir), APK_NAME);
     }
 
     /**
@@ -78,12 +85,12 @@ final class UpdateStore {
      * offered to the installer, and so the cleanup sweep can delete it by
      * extension without touching the completed file.
      */
-    static File apkPartFile(File cacheDir) {
-        return new File(apkDir(cacheDir), APK_NAME + ".part");
+    static File apkPartFile(File filesDir) {
+        return new File(apkDir(filesDir), APK_NAME + ".part");
     }
 
-    static boolean ensureApkDir(File cacheDir) {
-        File dir = apkDir(cacheDir);
+    static boolean ensureApkDir(File filesDir) {
+        File dir = apkDir(filesDir);
         return dir.exists() || dir.mkdirs();
     }
 
@@ -115,19 +122,19 @@ final class UpdateStore {
     // --------------------------------------------------------------- cleanup
 
     /**
-     * Deletes every APK artifact under cache/updates.
+     * Deletes APK artifacts from current and legacy updater storage locations.
      *
-     * Called at app start, after a successful install, and whenever the
-     * installer is cancelled. It is deliberately blunt: *any* file whose name
-     * ends in .apk or .apk.part goes, including files an older version of this
-     * plugin left in cache/apk/.
+     * Called at app start and when an update is known to be complete or safely
+     * abandoned. It removes APK artifacts from the durable private directory,
+     * plus old cache locations used by previous updater versions.
      *
      * @return how many files were removed, and how many bytes were reclaimed
      */
-    static CleanupResult deleteAllApks(File cacheDir) {
+    static CleanupResult deleteAllApks(File cacheDir, File filesDir) {
         List<File> roots = new ArrayList<>(Arrays.asList(
-                apkDir(cacheDir),
-                // Where the previous release of this plugin downloaded to.
+                apkDir(filesDir),
+                // Legacy locations from previous updater versions.
+                new File(cacheDir, "updates"),
                 new File(cacheDir, "apk")
         ));
 
@@ -151,6 +158,39 @@ final class UpdateStore {
         return new CleanupResult(files, bytes);
     }
 
+    /**
+     * Startup cleanup that never removes an APK the package installer may still
+     * be reading. A valid pending APK with a version newer than the installed
+     * package is preserved; after a successful update the installed version
+     * catches up and the old APK is reclaimed.
+     */
+    static CleanupResult deleteStaleApksAtStartup(Context context) {
+        File pending = apkFile(context.getFilesDir());
+        if (pending.isFile() && pending.length() > 0) {
+            try {
+                int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                        ? PackageManager.GET_SIGNING_CERTIFICATES
+                        : PackageManager.GET_SIGNATURES;
+                PackageInfo installed = context.getPackageManager().getPackageInfo(context.getPackageName(), flags);
+                PackageInfo candidate = context.getPackageManager().getPackageArchiveInfo(pending.getAbsolutePath(), flags);
+                if (candidate != null && context.getPackageName().equals(candidate.packageName)
+                        && versionCode(candidate) > versionCode(installed)) {
+                    return new CleanupResult(0, 0);
+                }
+            } catch (Exception ignored) {
+                // Unknown/invalid state is not a reason to block app startup;
+                // fall through and reclaim the untrusted file.
+            }
+        }
+        return deleteAllApks(context.getCacheDir(), context.getFilesDir());
+    }
+
+    private static long versionCode(PackageInfo info) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return info.getLongVersionCode();
+        //noinspection deprecation
+        return info.versionCode;
+    }
+
     /** Deletes the in-flight bundle zip and any half-unpacked staging tree. */
     static void deleteBundleScratch(File cacheDir) {
         deleteQuietly(bundleZip(cacheDir));
@@ -168,8 +208,8 @@ final class UpdateStore {
     }
 
     /** Total bytes currently held by everything this subsystem wrote. */
-    static long totalBytes(File cacheDir) {
-        return sizeOf(updatesRoot(cacheDir));
+    static long totalBytes(File cacheDir, File filesDir) {
+        return sizeOf(updatesRoot(cacheDir)) + sizeOf(apkDir(filesDir));
     }
 
     static long sizeOf(File file) {
